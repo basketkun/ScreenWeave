@@ -1,14 +1,44 @@
 # ScreenWeave · 屏间
 
-**One mouse and keyboard across Windows, macOS and Android.**
+**One keyboard and mouse. All your screens. Windows, macOS and Android.**
 
-Arrange your screens the way they sit on your desk. Move the pointer across a shared edge and the keyboard follows. Devices connect directly over your local network. No account, no cloud.
+Turn the computers, Mac and Android tablet on your desk into one seamless workspace. Arrange every display the way it physically sits, then glide the pointer across a shared edge: the keyboard follows, the clipboard comes along, and a right-click sends files or whole folders to the device next to it.
 
-[中文](README_zh.md) · [Features](#features) · [Quick start](#quick-start) · [Build from source](docs/BUILD.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [License](LICENSE)
+Everything runs directly between your devices on your local network, encrypted end to end. **No account. No cloud. No root. Free and open source under Apache-2.0.**
+
+<p align="center">
+  <a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview"><img alt="Release: v0.3.5-preview" src="https://img.shields.io/badge/release-v0.3.5--preview-2ea44f"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <img alt="Platforms: Windows, macOS, Android" src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Android-informational">
+  <img alt="Core: Rust" src="https://img.shields.io/badge/core-Rust-dea584">
+</p>
+
+<p align="center">
+  <b><a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview">⬇ Download 0.3.5 preview</a></b> ·
+  <a href="README_zh.md">中文</a> ·
+  <a href="#why-screenweave">Why ScreenWeave?</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="docs/BUILD.md">Build from source</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="SECURITY.md">Security</a> ·
+  <a href="LICENSE">License</a>
+</p>
 
 ![ScreenWeave screen layout: two Windows displays on either side of a Mac, with an Android tablet above](docs/previews/desktop.png)
 
 > **Status: 0.3.5 preview.** Windows and Android builds are unsigned / development-signed. The macOS app is distributed as source in this preview. Expect rough edges and please report issues.
+
+## Why ScreenWeave?
+
+| | |
+| --- | --- |
+| 📱 **Android without root** | Use your Android phone or tablet as just another screen beside your computer. ScreenWeave relies on the system accessibility service and pointer capture, so there is no root and no extra input method to install. |
+| 🖥️ **Layouts per display, not per computer** | Place each display on its own, even when two displays belong to the same PC. Put a Mac between the two monitors of one Windows PC if that is how your desk looks. Save several layout profiles and switch between them. |
+| 🖱️➡️📁 **Right-click to send files and folders** | Select files or a whole folder in File Explorer or Finder, right-click, and send them to a paired device. Subfolders and empty folders are kept, and originals stay where they are. |
+| 📋 **Clipboard that follows you** | Copy text or an image on one device and paste it on the next. Shared by default after the first permanent pairing, and easy to turn off. |
+| 🔐 **Private by design** | Devices pair with a one-time four-digit code and talk over QUIC with mutual TLS 1.3. Nothing leaves your local network, and no account is needed. |
+| 🤖 **Ready for AI assistants** | A local MCP interface lets a connected assistant click labelled controls on a paired device, with access you can revoke per device. |
 
 ## Features
 

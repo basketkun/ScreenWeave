@@ -1,14 +1,44 @@
 # 屏间 · ScreenWeave
 
-**一套键鼠，跨越 Windows、macOS 和 Android。**
+**一套键鼠，掌控桌上所有屏幕：Windows、macOS 和 Android。**
 
-把屏幕按桌上的实际位置排好。鼠标移过相邻边缘，键盘就跟着切换。设备在局域网内直接连接，无需注册账号，不经过云端。
+把桌上的电脑、Mac 和安卓平板连成一个整体。按屏幕的实际摆放位置排好每一块显示器，鼠标从相邻边缘轻轻一滑，键盘随之切换，剪贴板一起带过去，右键还能把文件或整个文件夹直接发到旁边那台设备。
 
-[English](README.md) · [功能](#功能) · [快速上手](#快速上手) · [从源码构建](docs/BUILD.md) · [更新记录](CHANGELOG.md) · [安全与隐私](SECURITY.md) · [许可证](LICENSE)
+所有连接都在局域网内由设备之间直接完成，全程加密。**无需注册账号，不经过云端，Android 免 Root，基于 Apache-2.0 免费开源。**
+
+<p align="center">
+  <a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview"><img alt="版本：v0.3.5-preview" src="https://img.shields.io/badge/release-v0.3.5--preview-2ea44f"></a>
+  <a href="LICENSE"><img alt="许可证：Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <img alt="平台：Windows、macOS、Android" src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Android-informational">
+  <img alt="核心：Rust" src="https://img.shields.io/badge/core-Rust-dea584">
+</p>
+
+<p align="center">
+  <b><a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview">⬇ 下载 0.3.5 预览版</a></b> ·
+  <a href="README.md">English</a> ·
+  <a href="#为什么选择屏间">为什么选择屏间</a> ·
+  <a href="#功能">功能</a> ·
+  <a href="#快速上手">快速上手</a> ·
+  <a href="docs/BUILD.md">从源码构建</a> ·
+  <a href="CHANGELOG.md">更新记录</a> ·
+  <a href="SECURITY.md">安全与隐私</a> ·
+  <a href="LICENSE">许可证</a>
+</p>
 
 ![屏间的屏幕排列：两块 Windows 屏幕分居 Mac 左右，Android 平板位于上方](docs/previews/desktop.png)
 
 > **当前状态：0.3.5 预览版。** Windows 和 Android 安装包未做正式签名（Android 使用开发证书），macOS 在本预览中以源码形式提供。欢迎反馈问题。
+
+## 为什么选择屏间
+
+| | |
+| --- | --- |
+| 📱 **Android 免 Root** | 让安卓手机或平板像电脑旁边的又一块屏幕一样使用。屏间借助系统无障碍服务和指针捕获实现，无需 Root，也不用安装额外输入法。 |
+| 🖥️ **按显示器排列，而不是按电脑** | 每块显示器都可以单独摆放，即使两块显示器属于同一台电脑。如果桌上的 Mac 正好夹在 Windows 电脑的两块屏幕之间，就照原样摆。可保存多套排列方案并随时切换。 |
+| 🖱️➡️📁 **右键发送文件和文件夹** | 在资源管理器或访达中选中文件或整个文件夹，右键即可发送到已配对设备。保留子目录和空文件夹，原件留在原地。 |
+| 📋 **剪贴板随身切换** | 在一台设备上复制文字或图片，到另一台设备上直接粘贴。首次长期配对后默认开启，也可随时关闭。 |
+| 🔐 **隐私优先** | 通过一次性四位码配对，使用 QUIC 双向 TLS 1.3 通信。数据不离开局域网，也不需要任何账号。 |
+| 🤖 **为 AI 助手做好准备** | 本机 MCP 接口让已接入的助手点击配对设备上带名称的控件，并可逐台撤销授权。 |
 
 ## 功能
 
