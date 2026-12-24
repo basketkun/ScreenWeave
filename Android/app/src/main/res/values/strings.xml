@@ -1,0 +1,9 @@
+<resources>
+    <string name="input_description">开启共享后，用屏幕边缘感应外接鼠标，转发实体键盘操作，并为已配对的设备执行点击、滚动和输入。仅在你允许远程控制时生效。锁屏时仅单独指定的 Windows 可用鼠标手动点击和拖动。单独允许某台设备的 Agent 后，按请求读取前台按钮名称并执行点击，不读取密码或记录键入内容。可在通知中随时暂停。</string>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:colorAccent">#1067DF</item>
+    </style>
+</resources>

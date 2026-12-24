@@ -1,0 +1,832 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import LocalAuthentication
+import Security
+
+// The test build intercepts posting, warp, hide and show inside InputBridge.
+// No event tap, global pasteboard, real input or local device profile is used.
+_ = NSApplication.shared
+NSApp.setActivationPolicy(.prohibited)
+let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
+  "SW-input-" + UUID().uuidString)
+let fixture = Native.send(0, ["op": "idle_fixture", "dir": folder.path])
+guard let handles = fixture["handles"] as? [NSNumber], handles.count == 3 else {
+  fatalError("Missing loopback fixture")
+}
+let source = handles[0].uint64Value
+let destination = handles[1].uint64Value
+let isolated = NSPasteboard.withUniqueName()
+defer {
+  isolated.releaseGlobally()
+  for h in handles { _ = Native.send(h.uint64Value, ["op": "close"]) }
+  try? FileManager.default.removeItem(at: folder)
+}
+func state(_ h: UInt64) -> J { Native.send(h, ["op": "state"]) }
+func check(_ ok: @autoclosure () -> Bool, _ name: String, line: UInt = #line) {
+  if !ok() {
+    print("FAIL input line \(line) · \(name)")
+    fflush(stdout)
+    exit(1)
+  }
+}
+func run(_ seconds: Double) { RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds)) }
+var emergency = 0
+let receiver = InputBridge(destination) { emergency += 1 }
+let board = ClipboardBridge(destination, pasteboard: isolated)
+receiver.board = board
+receiver.testMode(receiver: true)
+var changes = [Bool]()
+receiver.protectionChanged = { changes.append($0) }
+func button(_ code: Int, _ down: Bool) {
+  receiver.apply(["action": "button", "code": code, "down": down])
+}
+func key(_ code: Int, _ down: Bool) {
+  receiver.apply(["action": "key", "code": code, "down": down])
+}
+func move(_ x: Int, _ y: Int) { receiver.move(["x": x, "y": y]) }
+func scroll() { receiver.apply(["action": "scroll", "dx": 2, "dy": -3]) }
+func types() -> [CGEventType] { receiver.testEvents.map(\.type) }
+func clear() { receiver.testEvents.removeAll() }
+func clickCounts() -> [Int64] {
+  receiver.testEvents.map { $0.getIntegerValueField(.mouseEventClickState) }
+}
+check(!receiver.testWatching, "no idle timer")
+move(120, 160)
+key(225, true)
+check(receiver.testWatching, "held modifier is guarded")
+button(1, true)
+check(types() == [.mouseMoved, .flagsChanged, .leftMouseDown], "initial selection")
+check(receiver.testEvents.last!.flags.contains(.maskShift), "modifier accompanies click")
+clear()
+receiver.testSecure = true
+run(0.45)
+check(changes == [true] && types() == [.flagsChanged], "release even with silent local keyboard")
+check(!receiver.testEvents[0].flags.contains(.maskShift), "released modifier")
+clear()
+key(4, true)
+key(4, false)
+key(225, false)
+button(4, true)
+button(4, false)
+check(types().isEmpty, "protected keyboard and side actions are not posted")
+for (usage,allowed) in [(4,true),(227,true),(6,false)] {
+  for down in [true,false] {
+    receiver.apply(["action":"key","os":"Windows","code":usage,"down":down,"manual_key":allowed])
+  }
+}
+check(types() == [.keyDown,.keyUp], "secure manual typing only, no command or shortcut")
+clear()
+receiver.recoverTap()
+move(125, 158)
+button(1, false)
+button(1, false)
+scroll()
+button(2, true)
+button(2, false)
+button(3, true)
+button(3, false)
+check(
+  types() == [
+    .leftMouseDragged, .leftMouseUp, .scrollWheel, .rightMouseDown,
+    .rightMouseUp, .otherMouseDown, .otherMouseUp,
+  ], "secure drag, up, scroll, secondary clicks")
+check(
+  receiver.testEvents[0].getDoubleValueField(.mouseEventDeltaX) == 5
+    && receiver.testEvents[0].getDoubleValueField(.mouseEventDeltaY) == -2, "relative motion")
+check(
+  receiver.testEvents[2].getIntegerValueField(.scrollWheelEventPointDeltaAxis2) != 0,
+  "horizontal wheel")
+check(receiver.testEvents.allSatisfy { !$0.flags.contains(.maskShift) }, "no stale modifiers")
+receiver.testSecure = false
+run(0.45)
+check(changes == [true, false] && !receiver.testWatching, "automatic exit from protection")
+clear()
+key(4, false)
+key(5, true)
+key(5, false)
+check(types() == [.keyDown, .keyUp], "no orphan release or replay")
+check(emergency == 0 && state(destination).b("active"), "tap recovery preserves the receiver")
+print(
+  "PASS secure entry during drag, silent key release, side actions, wheel, tap recovery and exit")
+
+receiver.release()
+clear()
+move(12, 13)
+button(1, true)
+button(1, true)
+button(1, false)
+receiver.testNow += NSEvent.doubleClickInterval / 2
+button(1, true)
+move(13, 14)
+button(1, false)
+check(clickCounts() == [0, 1, 1, 2, 2, 2], "double click and drag counts")
+move(180, 60)
+button(1, true)
+button(1, false)
+check(clickCounts().suffix(2) == [1, 1], "movement resets double click")
+receiver.testNow += NSEvent.doubleClickInterval + 0.1
+button(1, true)
+button(1, false)
+check(clickCounts().suffix(2) == [1, 1], "time resets double click")
+button(2, true)
+button(2, false)
+check(clickCounts().suffix(2) == [1, 1], "different buttons do not combine")
+receiver.testSecure = true
+button(1, true)
+receiver.release()
+check(types().suffix(2) == [.leftMouseDown, .leftMouseUp], "disconnect releases protected drag")
+receiver.testSecure = false
+receiver.syncProtection()
+for protected in [false, true] {
+  receiver.testMode(receiver: true)
+  button(1, true)
+  key(224, true)
+  clear()
+  receiver.testLocked = true
+  receiver.testSecure = protected
+  button(1, false)
+  move(90, 70)
+  receiver.move(["warp": true, "x": 1, "y": 2])
+  scroll()
+  key(5, true)
+  receiver.stop()
+  check(types().isEmpty && receiver.testWarpCount == 0, "lock blocks even queued cleanup")
+  check(!receiver.testWatching, "lock stops polling")
+  receiver.testLocked = false
+  receiver.testSecure = false
+}
+receiver.testMode(receiver: true)
+move(90, 70)
+check(types() == [.mouseMoved] && receiver.testEvents[0].flags.isEmpty, "clean unlock")
+print("PASS click counts, duplicate transitions, disconnect, lock with and without secure input")
+
+let sender = InputBridge(source) { emergency += 1 }
+sender.testMode(source: true)
+for _ in 0..<100 {
+  sender.capture(true)
+  sender.capture(true)
+  sender.move(["warp": true, "x": 13, "y": 14])
+  sender.release()
+}
+check(
+  sender.testHideCount == 100 && sender.testShowCount == 100
+    && sender.testAssociations == 200 && sender.testWarpCount == 100, "balanced cursor transitions")
+sender.capture(true)
+sender.recoverTap()
+run(0.08)
+check(
+  sender.testHideCount == sender.testShowCount && state(source).b("active") && emergency == 0,
+  "source timeout releases without persistent pause")
+print("PASS 100 cursor round trips, warp, balanced show/hide and source timeout")
+
+// Put the Windows fixture immediately to the right of the source and
+// exercise the real Rust router and ordered channel with fabricated events.
+let desk = state(source)
+let from = desk.s("id")
+let to = state(destination).s("id")
+let screens = desk.o("layout").a("screens")
+let ordered = screens.sorted {
+  func rank(_ p: J) -> Int { p.s("node") == from ? 0 : p.s("node") == to ? 1 + p.i("id") : 4 }
+  return rank($0) < rank($1)
+}
+var nextX = 0
+let row: [J] = ordered.map {
+  var screen = $0
+  screen["x"] = nextX
+  screen["y"] = 0
+  nextX += screen.i("w")
+  return screen
+}
+let layout = Native.send(
+  source,
+  ["op": "layout", "screens": row, "source": from, "mouse": true, "keys": true])
+check(layout.b("ok"), "fixture layout")
+let epoch = state(source).o("layout").s("epoch")
+let limit = Date(timeIntervalSinceNow: 3)
+while Date() < limit && state(destination).o("layout").s("epoch") != epoch { run(0.01) }
+check(state(destination).b("can_receive") && state(source).b("can_capture"), "fixture ready")
+while let e = sw_wait(destination, 0) { sw_free(e) }
+func deliver(_ wanted: String, _ seconds: Double = 2) -> J {
+  let limit = Date(timeIntervalSinceNow: seconds)
+  while Date() < limit {
+    let e = Native.decode(sw_wait(destination, 15))
+    let k = e.s("kind")
+    if k == "motion" { receiver.move(e) }
+    if k == "release" { receiver.release() }
+    if k == "input" { receiver.apply(e) }
+    if k == wanted { return e }
+  }
+  return [:]
+}
+check(sw_input(source, 0, 1437, 425, 11, 0, 0, 0) != 0, "cross to remote screen")
+check(!deliver("motion").isEmpty, "remote entry")
+sender.capture(true)
+clear()
+let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!
+check(sender.intercept(.keyDown, down), "normal synthetic key forwarded on loopback")
+check(deliver("input").b("down") && types() == [.keyDown], "remote key held")
+sender.testSecure = true
+sender.syncProtection()
+check(
+  deliver("input").s("action") == "key" && types() == [.keyDown, .keyUp],
+  "source releases a held key before protection")
+check(!sender.intercept(.keyDown, down) && deliver("input", 0.1).isEmpty, "source blocks key")
+receiver.testSecure = true
+clear()
+for i in 0..<50 {
+  let event = CGEvent(
+    mouseEventSource: nil, mouseType: .leftMouseDown,
+    mouseCursorPosition: .zero, mouseButton: .left)!
+  check(sender.intercept(.leftMouseDown, event), "captured mouse down")
+  check(deliver("input").b("down"), "delivered mouse down")
+  if i % 3 == 0 { receiver.recoverTap() }
+  let up = CGEvent(
+    mouseEventSource: nil, mouseType: .leftMouseUp,
+    mouseCursorPosition: .zero, mouseButton: .left)!
+  check(sender.intercept(.leftMouseUp, up), "captured mouse up")
+  check(deliver("input").s("action") == "button", "delivered mouse up")
+  receiver.testSecure.toggle()
+}
+check(
+  types().filter { $0 == .leftMouseDown }.count == 50
+    && types().filter { $0 == .leftMouseUp }.count == 50, "no clicks lost across protection")
+check(!types().contains(.leftMouseDragged), "stationary press/release never creates a drag")
+clear()
+check(sw_input(source, 0, 0, 0, 19, 3, 0, 0) != 0, "immediate movement after release")
+check(!deliver("motion").isEmpty && types() == [.mouseMoved], "movement after click is not a drag")
+
+check(
+  state(source).b("active") && state(destination).b("active") && emergency == 0,
+  "both peers remain active")
+receiver.testSecure = false
+sender.testSecure = false
+sender.syncProtection()
+receiver.syncProtection()
+check(sender.intercept(.keyDown, down), "normal keyboard resumes")
+check(deliver("input").s("action") == "key" && types().last == .keyDown, "normal input received")
+let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)!
+check(sender.intercept(.keyUp, up) && deliver("input").s("action") == "key", "normal key up")
+check(!sender.testWatching && !receiver.testWatching, "no polling after idle")
+sender.stop()
+receiver.stop()
+print("PASS loopback delivery with 50 clicks across secure transitions, no pause, restored typing")
+
+// Switch roles. Feed the real app's Store the same messages as an actual
+// Windows source. Only the final IOKit call and desktop input are stubbed.
+func until(_ name: String, _ test: () -> Bool) {
+  let limit = Date(timeIntervalSinceNow: 3)
+  while Date() < limit {
+    if test() { return }
+    run(0.01)
+  }
+  check(false, name)
+}
+let flip = Native.send(source, ["op": "layout", "source": to])
+check(flip.b("ok"), "Windows source selected")
+until("roles converge") { state(destination).b("can_capture") && state(source).b("can_receive") }
+let mac = Store()
+let macBoard = ClipboardBridge(source, pasteboard: isolated)
+mac.useFixture(source, sender, macBoard)
+func pump(_ seconds: Double) {
+  let expiry = Date(timeIntervalSinceNow: seconds)
+  repeat {
+    let event = Native.decode(sw_wait(source, 8))
+    if !event.isEmpty { mac.process(event) }
+  } while Date() < expiry
+}
+// Exercise the real file page's sender and request actions with a named
+// pasteboard and private receiver directories. Never touch either desktop.
+do {
+  let file = folder.appendingPathComponent("期末 笔记.txt")
+  let bytes = Data("Mac 文件中转".utf8)
+  try bytes.write(to: file)
+  let prior = isolated.changeCount
+  let epoch = mac.map.s("epoch"), peer = mac.device(to)
+  check(peer.s("file_send") == "inbox", "file page offers a confirmed transfer")
+  check(!mac.sendFiles(peer, [file], epoch: "old"), "stale picker rejected")
+  let directory = folder.appendingPathComponent("期末材料")
+  try FileManager.default.createDirectory(at: directory.appendingPathComponent("空目录"), withIntermediateDirectories:true)
+  try bytes.write(to: directory.appendingPathComponent("子文件.txt"))
+  let paper = folder.appendingPathComponent("系统综述 2026.pdf")
+  let appendix = folder.appendingPathComponent("参考文献 & 附录 (2).pdf")
+  try bytes.write(to: paper)
+  try Data("第二份".utf8).write(to: appendix)
+  let serviceBoard = NSPasteboard.withUniqueName()
+  defer { serviceBoard.releaseGlobally() }
+  var selection: [URL] = []
+  let service = FileService { selection = $0; return true }
+  let plist = NSDictionary(contentsOfFile: "macOS/Info.plist")!
+  let registration = (plist["NSServices"] as! [J]).first!
+  let selector = NSSelectorFromString(registration.s("NSMessage") + ":userData:error:")
+  check(service.responds(to: selector) && registration.s("NSPortName") == plist["CFBundleName"] as? String, "Finder service selector and port")
+  func invoke() -> Bool {
+    var error: NSString?
+    service.sendWithScreenWeave(serviceBoard, userData: nil, error: &error)
+    return error == nil
+  }
+  check(serviceBoard.writeObjects([file as NSURL, "not a file" as NSString]), "mixed payload")
+  check(!invoke() && selection.isEmpty, "reject partial service selection")
+  serviceBoard.clearContents()
+  check(serviceBoard.writeObjects([file as NSURL, directory as NSURL]), "Finder service data")
+  check(invoke() && selection.map(\.path) == [file.path, directory.path], "Finder file list")
+  serviceBoard.clearContents()
+  let names = NSPasteboard.PasteboardType("NSFilenamesPboardType")
+  check(serviceBoard.setPropertyList(Array(repeating:file.path,count:129), forType:names) && !invoke(), "bounded Finder selection")
+  serviceBoard.clearContents()
+  check(serviceBoard.setPropertyList([file.path],forType:names) && invoke(), "legacy Finder file-list payload")
+  serviceBoard.clearContents()
+  check(serviceBoard.writeObjects([directory as NSURL, paper as NSURL, appendix as NSURL]) && invoke(), "stage folder and papers")
+  check(mac.section == .screens && selection.count == 3, "no navigation when invoking Finder")
+
+  let real = mac.fileTargets
+  guard let chosen = real.first(where: { $0.label == peer.s("name") || $0.label.hasSuffix("〔" + to.prefix(5) + "〕") }) else {
+    fatalError("missing shell target")
+  }
+  let unsupported = FileTarget(ticket: String(repeating:"f", count:32), label:"旧版", folders:false)
+  var picks = [FilePick]()
+  let menu = FileMenu { picks.append($0) }
+  check(menu.make([], selection, inFinder:true) == nil, "empty Finder menu omitted")
+  check(menu.make([unsupported], selection, inFinder:true) == nil, "incompatible folder recipient hidden")
+  let cancelled = menu.make([chosen],selection,inFinder:false)!.items[0]
+  menu.cancel()
+  menu.select(cancelled)
+  check(picks.isEmpty, "dismissal drops old action")
+  let inline = menu.make([chosen],[paper],inFinder:false)!
+  check(inline.items[0].title == chosen.label, "native service shows recipients")
+  let stale = inline.items[0]
+  let direct = menu.make([unsupported,chosen],selection,inFinder:true)!
+  check(direct.items.count == 1 && direct.items[0].title == "屏间发送到 " + chosen.label, "Finder lists direct device")
+  menu.select(stale)
+  check(picks.isEmpty && state(source).a("transfers").isEmpty, "no action before real click")
+  direct.performActionForItem(at: 0)
+  menu.select(direct.items[0])
+  check(picks.count == 1 && picks[0].ticket == chosen.ticket && picks[0].paths == selection.map(\.path), "exact paths, one click once")
+  // Finder can dispatch within a main-queue block. A synchronous tracking
+  // loop here starves the same queue used to deliver remote key-up events.
+  var panelPicks = [FilePick]()
+  let panel = RecipientPanel { panelPicks.append($0) }
+  var queuedRelease = false
+  DispatchQueue.main.async {
+    check(panel.present(selection, at: .zero, targets: [], unavailable: "请先更新对方屏间"), "nonmodal chooser opens")
+    check(!panel.present([paper], at: .zero, targets:[chosen], unavailable:nil), "selection stays bound")
+    panel.refresh([chosen], unavailable: nil)
+    DispatchQueue.main.async { queuedRelease = true }
+  }
+  until("main queue remains responsive with chooser pending") { queuedRelease && panel.pending }
+  func recipientButtons(_ root: NSView) -> [NSButton] {
+    var result = [NSButton]()
+    if let row = root as? NSButton, row.title == chosen.label { result.append(row) }
+    return result + root.subviews.flatMap(recipientButtons)
+  }
+  let panelRows = recipientButtons(panel.contentView!)
+  check(panelRows.count == 1, "connected device available without reopening")
+  panelRows[0].performClick(nil)
+  check(panelPicks == picks && !panel.pending, "one click delivers once then releases the selection")
+  panelRows[0].performClick(nil)
+  check(panelPicks.count == 1, "dismissed row cannot resubmit a transfer")
+  check(panel.present(selection, at: .zero, targets: [chosen], unavailable: nil), "chooser can reopen")
+  panel.cancelOperation(nil)
+  check(!panel.pending && panelPicks.count == 1, "cancel does not submit")
+  print("PASS nonblocking Finder chooser, queued input release, cold start, dismiss, one send")
+  func submit(_ pick: FilePick) -> Bool {
+    var complete = false, ok = false
+    mac.sendFromMenu(pick) { error in
+      check(Thread.isMainThread, "menu completion on UI thread")
+      ok = error == nil
+      complete = true
+    }
+    check(!complete && !mac.canQuitForUpdate(), "async preparation survives idle update")
+    let deadline = Date().addingTimeInterval(4)
+    while !complete && Date() < deadline { run(0.01) }
+    check(complete, "menu completion")
+    return ok
+  }
+  check(!submit(FilePick(ticket:unsupported.ticket,paths:[paper.path])), "stale click does not fall back")
+  // All four admissions happen on the main thread before any completion
+  // can run there. The fifth must fail synchronously, without reading a file.
+  var rejectedJobs = 0
+  let invalidated = FilePick(ticket:unsupported.ticket, paths:[paper.path])
+  for _ in 0..<5 {
+    mac.sendFromMenu(invalidated) { error in
+      check(Thread.isMainThread && error != nil, "bounded menu rejects stale tickets")
+      rejectedJobs += 1
+    }
+  }
+  check(rejectedJobs == 1, "file preparation has a bound shared by all entries")
+  check(!mac.sendFiles(peer, [paper], epoch: epoch), "drop shares the full menu queue")
+  until("preparation queue drains") { rejectedJobs == 5 }
+  print("PASS bounded background file preparation shared with in-app drops")
+  check(state(source).a("transfers").isEmpty && state(destination).a("transfers").isEmpty, "stale click sends nothing")
+
+  // Use the exact server, codec, socket credentials and menu action under test.
+  // Never register or enable an extension in the current Finder session.
+  var rule: SecRequirement?
+  let ruleText = "identifier \"local.screenweave.tests\""
+  check(SecRequirementCreateWithString(ruleText as CFString, [], &rule) == errSecSuccess, "signed test requirement")
+  let socket = FileManager.default.temporaryDirectory.appendingPathComponent("sw-" + UUID().uuidString.prefix(12)).path
+  let channel = FinderChannel(path:socket) { FinderChannel.verified($0,rule!) }
+  var events = [FilePick]()
+  let lock = NSLock()
+  var server = FinderServer(channel) { action in
+    lock.lock()
+    events.append(action)
+    lock.unlock()
+  }
+  check(server != nil,"local Finder socket")
+  server?.update(real)
+  check(channel.targets() == real, "verified socket exposes current targets")
+  let rejected = FinderChannel(path:socket) { _ in false }
+  check(rejected.targets().isEmpty && !rejected.deliver(picks[0]), "refuse unverified host before passing paths")
+  server?.update([])
+  check(channel.targets().isEmpty,"offline devices immediately gone")
+  server?.update(real)
+  check(!channel.deliver(FilePick(ticket:chosen.ticket,paths:["../bad"])), "local path validation")
+  check(channel.deliver(picks[0]), "extension submits selected ticket")
+  lock.lock()
+  let delivered = events
+  lock.unlock()
+  check(delivered == picks, "exactly one message through authenticated channel")
+  server = nil
+  check(!FileManager.default.fileExists(atPath:socket) && channel.targets().isEmpty, "channel removed on quit")
+  check(submit(delivered[0]) && mac.section == .screens, "send without opening file page")
+  until("directory offer") { state(destination).a("transfers").contains(where: Store.waitingForFile) }
+  let offer = state(destination).a("transfers").first(where: Store.waitingForFile)!
+  check(offer.i("folders")==1 && offer.a("items").count == 3 && offer.a("items").first?.o("folder").i("files")==1, "directory summary")
+  check(Native.send(destination,["op":"accept_file","id":offer.s("id")]).b("ok"), "accept folder")
+  until("directory received") { state(source).a("transfers").isEmpty && state(destination).a("transfers").isEmpty }
+  let receivedDir = URL(fileURLWithPath:state(destination).o("prefs").s("inbox")).appendingPathComponent(directory.lastPathComponent)
+  check(FileManager.default.fileExists(atPath:receivedDir.appendingPathComponent("空目录").path), "empty directory preserved")
+  check((try? Data(contentsOf:receivedDir.appendingPathComponent("子文件.txt"))) == bytes, "child file matches")
+  for url in [paper, appendix] {
+    let original = try Data(contentsOf: url)
+    let received = receivedDir.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent)
+    check((try? Data(contentsOf: received)) == original, "loose paper matches")
+  }
+  check(isolated.changeCount == prior, "Finder service did not modify clipboard")
+  mac.fileProgress.values = ["a":0]
+  var refreshes = 0
+  mac.onRefresh = { refreshes += 1 }
+  for i in 1...2_000 {
+    mac.process(["kind":"progress","id":"a","bytes":i])
+    mac.process(["kind":"progress","id":"removed","bytes":i])
+  }
+  check(refreshes == 0 && mac.fileProgress.values == ["a":2000], "only the active progress bar changes")
+  mac.onRefresh = {}
+  mac.fileProgress.values = [:]
+  print("PASS 4000 progress updates, no full refresh, late updates discarded")
+  print("PASS Finder direct menu, native Service fallback, authenticated socket, stale click, two PDF names and folder, no navigation")
+  check(!mac.sendFiles(peer, [URL(string:"https://example.invalid/")!], epoch: epoch), "non-file drop rejected")
+  check(mac.sendFiles(peer, [file], epoch: epoch) && mac.section == .transfer, "in-app file drop accepted")
+  check(!mac.canQuitForUpdate(), "in-app preparation also prevents an update")
+  until("destination waits for confirmation") {
+    state(destination).a("transfers").contains(where: Store.waitingForFile)
+  }
+  let job = state(destination).a("transfers").first(where: Store.waitingForFile)!
+  check(job.a("items").first?.s("name") == file.lastPathComponent, "filename shown")
+  check(Native.send(destination, ["op":"cancel","id":job.s("id")]).b("ok"), "decline request")
+  until("outgoing request cleared") { state(source).a("transfers").isEmpty }
+  for accept in [false, true] {
+    let offer = Native.send(destination, ["op":"share","type":"inbox","manual":true,"paths":[file.path],"to":from,"epoch":epoch])
+    check(offer.b("ok"), "send to file page")
+    until("request appears on macOS") { mac.refresh(); return mac.waitingFiles == 1 }
+    check(!macBoard.hasFiles, "request does not enable paste shortcut")
+    mac.act(["op":accept ? "accept_file" : "cancel","id":offer.s("transfer")])
+    until("request resolved") { state(source).a("transfers").isEmpty && state(destination).a("transfers").isEmpty }
+    let received = URL(fileURLWithPath: mac.prefs.s("inbox")).appendingPathComponent(file.lastPathComponent)
+    check(accept ? (try? Data(contentsOf: received)) == bytes : !FileManager.default.fileExists(atPath: received.path), "only confirmed data saved")
+    check(isolated.changeCount == prior, "clipboard unchanged")
+  }
+  let autoReceive = mac.preference("auto_accept_files")
+  check(!autoReceive.wrappedValue, "auto receive defaults off")
+  let sample = file.deletingLastPathComponent().appendingPathComponent("新文献 自动接收.pdf")
+  try! bytes.write(to: sample)
+  let saved = URL(fileURLWithPath: mac.prefs.s("inbox")).appendingPathComponent(sample.lastPathComponent)
+  autoReceive.wrappedValue = true
+  until("auto receive setting") { mac.refresh(); return autoReceive.wrappedValue }
+  check(Native.send(destination, ["op":"share","type":"inbox","manual":true,"paths":[sample.path],"to":from,"epoch":epoch]).b("ok"), "request with receiver opt-in")
+  until("received without opening file page") {
+    mac.refresh()
+    check(mac.waitingFiles == 0, "automatic request has no approval badge")
+    return (try? Data(contentsOf: saved)) == bytes
+  }
+  check(!macBoard.hasFiles && isolated.changeCount == prior, "automatic receive does not touch clipboard")
+  autoReceive.wrappedValue = false
+  until("back to manual") { mac.refresh(); return !autoReceive.wrappedValue }
+  print("PASS Mac Store automatic receive preference, no badge or clipboard changes")
+  mac.section = .screens
+  print("PASS Mac Store file drop, reject, accept, unchanged pasteboard, stale picker and folder checks")
+}
+func edge() -> Bool { sw_input(destination, 0, 1, 200, -11, 0, 0, 0) != 0 }
+func canWake() -> Bool {
+  state(destination).a("devices").first { $0.s("id") == from }?.b("can_wake") == true
+}
+check(DisplaySession.test(), "power policy")
+pump(0.08)
+sender.testEvents.removeAll()
+mac.powerChange { $0.displayOff = true }
+until("unlocked dark display advertises wake") { canWake() }
+check(mac.active && !mac.v.b("can_receive"), "keep session, block input")
+for _ in 0..<12 { check(!edge(), "first edge never captures") }
+pump(0.15)
+check(mac.power.wakeCount == 1 && sender.testEvents.isEmpty, "one wake request, no injection")
+mac.powerChange { $0.locked = true }
+mac.powerChange { $0.displayOff = false }
+until("illuminated lock is not a wake destination") { !canWake() }
+check(!edge(), "locked Mac rejects input")
+mac.process(["kind": "motion", "x": 5, "y": 6])
+mac.process(["kind": "input", "action": "button", "code": 1, "down": true])
+mac.process(["kind": "wake_display"])
+check(mac.power.wakeCount == 1 && sender.testEvents.isEmpty, "no queued click, no repeated wake")
+mac.powerChange { $0.displayOff = true }
+until("locked dark display advertises wake") { canWake() }
+run(2.05)
+check(!edge(), "locked wake leaves pointer on Windows")
+pump(0.15)
+check(mac.power.wakeCount == 2 && sender.testEvents.isEmpty, "locked wake")
+mac.powerChange { $0.wakeOnEdge = false }
+until("wake preference off") { !canWake() }
+mac.process(["kind": "wake_display"])
+check(mac.power.wakeCount == 2 && !edge(), "disabled wake rejected")
+mac.powerChange {
+  $0.wakeOnEdge = true
+  $0.displayOff = false
+  $0.locked = false
+}
+until("unlocked control resumes") {
+  state(destination).a("devices").first(where: { $0.s("id") == from })?.o("info").b("control")
+    == true
+}
+check(edge(), "can cross after unlocking")
+pump(0.2)
+check(sender.testEvents.contains { $0.type == .mouseMoved }, "motion after unlocking")
+print(
+  "PASS Windows-to-Mac edge wake, dark unlocked and locked, wake preference, unlock and re-entry")
+
+// No OS hooks, clipboard, real credentials or hardware. Check the same CGEvent
+// builders used by the receiver, including the transition to a new session.
+check(Native.send(source,["op":"login_device","id":to]).b("ok"), "enrol specific Windows console")
+mac.powerChange { $0.locked = true; $0.displayOff = true }
+sender.testLocked = true
+sender.testSecure = true
+pump(0.12)
+sender.testEvents.removeAll()
+until("permission does not enable dark input") { canWake() }
+check(!edge(), "first touch at sleeping Mac stays local")
+mac.powerChange { $0.displayOff = false }
+until("trusted keyboard may reach lit lock") {
+  state(destination).a("devices").first(where: { $0.s("id") == from })?.o("info")
+    .s("login_session").isEmpty == false
+}
+pump(0.12)
+check(mac.v.b("login_input") && !mac.v.b("can_receive"), "manual only")
+check(edge(), "second edge on authorized Windows")
+pump(0.12)
+check(sender.testEvents.contains{$0.type == .mouseMoved}, "login pointer")
+sender.testEvents.removeAll()
+for down in [1,0] {
+  _ = sw_input(destination,1,0,0,0,0,1,Int32(down))
+  _ = sw_input(destination,3,0,0,0,0,4,Int32(down))
+}
+pump(0.15)
+let loginTypes=sender.testEvents.map(\.type)
+check(loginTypes.contains(.leftMouseDown) && loginTypes.contains(.leftMouseUp), "login mouse left")
+check(loginTypes.contains(.keyDown) && loginTypes.contains(.keyUp), "manual login keystroke")
+sender.testEvents.removeAll()
+_ = sw_input(destination,6,0,0,0,0,2,1)
+_ = sw_input(destination,6,0,0,0,0,2,0)
+pump(0.10)
+check(sender.testEvents.isEmpty, "no side-button paste in lock screen")
+sender.testLocked = false
+sender.testSecure = false
+mac.powerChange { $0.locked = false }
+pump(0.12)
+sender.testEvents.removeAll()
+mac.process(["kind":"input","login":true,"action":"key","code":4,"down":true,"epoch":mac.map.s("epoch")])
+check(sender.testEvents.isEmpty,"late login input never delivered to desktop")
+// Exercise the real Windows encoder and Mac receiver with simulated secure input.
+until("desktop usable") { state(source).b("can_receive") && state(destination).b("can_capture") }
+check(edge(), "re-enter desktop after lock")
+pump(0.15)
+sender.testSecure = true
+sender.testEvents.removeAll()
+func sendTestKeyAndSideButton() {
+  for kind:Int32 in [3,6] {
+    for down:Int32 in [1,0] {
+      _ = sw_input(destination,kind,0,0,0,0,kind == 3 ? 4 : 2,down)
+    }
+  }
+  pump(0.15)
+}
+sendTestKeyAndSideButton()
+check(sender.testEvents.map(\.type) == [.keyDown,.keyUp], "secure typing with no side-button paste")
+sender.testEvents.removeAll()
+check(Native.send(source,["op":"login_device","id":""]).b("ok"), "revoke console")
+print("PASS opt-in manual lock-screen event routing, side action isolation and stale-input discard (fixture)")
+
+pump(0.12)
+sendTestKeyAndSideButton()
+check(sender.testEvents.isEmpty, "revocation blocks secure typing immediately")
+sender.testSecure=false
+sender.syncProtection()
+print("PASS secure typing from designated Windows, shortcut isolation and revocation")
+
+// Reproduce an already-authorized app whose running process still reports
+// denial. A fresh process may recommend reopening, never enable input itself.
+InputBridge.testPermitted = false
+mac.refresh()
+pump(0.08)
+check(!mac.permissions && mac.needsInput && !state(source).b("receiver_ready"), "deny stale running instance")
+mac.checkedAccess(nil)
+check(!mac.needsReopen && mac.sharingStatus == "键鼠待授权", "no optimistic grant on probe failure")
+mac.checkedAccess(false)
+check(!mac.needsReopen && !state(source).b("can_receive"), "a real denial is preserved")
+mac.checkedAccess(true)
+check(mac.needsReopen && mac.sharingStatus == "键鼠待重启" && !state(source).b("receiver_ready"),
+      "fresh authorization only offers relaunch")
+var reopenRequests = 0
+mac.onReopen = { reopenRequests += 1 }
+mac.repairAccess()
+check(reopenRequests == 1 && !mac.permissions, "one explicit relaunch, no automatic restart")
+InputBridge.testPermitted = true
+mac.refresh()
+pump(0.08)
+check(mac.permissions && !mac.needsInput && !mac.needsReopen && state(source).b("can_receive"),
+      "actual process grant restores remote input")
+mac.checkedAccess(false)
+check(mac.permissions && !mac.needsReopen, "late probe cannot override current grant")
+print("PASS running and fresh permissions, stale grant, explicit recovery and resumed receiver")
+let idleUpdate: J = ["id": "fixture", "active": true, "input_busy": false]
+check(Store.idleForUpdate(idleUpdate) && !Store.idleForUpdate([:]), "idle update requires valid state")
+for flag in ["remote", "cursor_locked", "input_busy", "pairing", "suspended", "halted", "screen_off"] {
+  var busy = idleUpdate
+  busy[flag] = true
+  check(!Store.idleForUpdate(busy), "defer update during \(flag)")
+}
+for job in ["pending", "transfers"] {
+  var busy = idleUpdate
+  busy[job] = [["started": false]]
+  check(!Store.idleForUpdate(busy), "defer update for \(job)")
+}
+print("PASS idle-only update, remote input, lock, drag, pending pairing and saved file offers")
+
+// Exercise the update-only lookup without reading or creating a real identity.
+func keychainInteraction() -> Bool {
+  var value: DarwinBoolean = true
+  check(SecKeychainGetUserInteractionAllowed(&value) == errSecSuccess, "read keychain UI policy")
+  return value.boolValue
+}
+let beforeProbe = keychainInteraction()
+for expected in [errSecSuccess, errSecInteractionNotAllowed, errSecItemNotFound, errSecAuthFailed, errSecDecode] {
+  var queried = 0
+  do {
+    let sample = try Native.existingIdentityForUpdate { query, output in
+      queried += 1
+      let fields = query as NSDictionary
+      let context = fields[kSecUseAuthenticationContext] as? LAContext
+      check(context?.interactionNotAllowed == true && !keychainInteraction(), "silent identity probe")
+      check(fields[kSecReturnData] as? Bool == true, "read access required")
+      if expected == errSecSuccess { output?.pointee = Data("test-only".utf8) as CFData }
+      return expected == errSecDecode ? errSecSuccess : expected
+    }
+    check(expected == errSecSuccess && sample == "test-only", "existing identity only")
+  } catch {
+    check(expected != errSecSuccess && (error as NSError).code == Int(expected), "defer update on lookup failure")
+  }
+  check(queried == 1 && keychainInteraction() == beforeProbe, "restore keychain UI policy after lookup")
+}
+print("PASS noninteractive update identity read, denied, missing, malformed, and policy restoration")
+for expected in [errSecSuccess, errSecUserCanceled, errSecItemNotFound, errSecDecode] {
+  var calls = 0
+  do {
+    try Native.confirmExistingIdentity { q, output in
+      calls += 1
+      let query = q as NSDictionary
+      check(query[kSecReturnData] as? Bool == true && query[kSecValueData] == nil, "consent only looks up an existing item")
+      if expected == errSecSuccess { output?.pointee = Data("sample".utf8) as CFData }
+      return expected == errSecDecode ? errSecSuccess : expected
+    }
+    check(expected == errSecSuccess, "requires an existing identity")
+  } catch {
+    check(expected != errSecSuccess && (error as NSError).code == Int(expected), "denial never creates a replacement")
+  }
+  check(calls == 1, "one consent request")
+}
+print("PASS explicit upgrade consent is read-only and cannot recreate a missing identity")
+
+
+// No filtering mouse tap on a receiver, even while Finder has an offer.
+let rx: J = ["can_receive":true,"layout":["mouse":true,"keys":true]]
+let tx: J = ["can_capture":true,"layout":["mouse":true,"keys":true]]
+let keysOnly: J = ["can_capture":true,"layout":["mouse":false,"keys":true]]
+let isolatedIO = InputBridge(0) {}
+let allMouse = InputBridge.eventMask(mouse:true,keyboard:false,paste:false)
+check(allMouse != 0, "source mask contains mouse events")
+isolatedIO.update(tx,needPaste:false)
+check(isolatedIO.tapMask & allMouse == allMouse, "sender can cross")
+isolatedIO.capture(true)
+isolatedIO.update(rx,needPaste:false)
+check(isolatedIO.tapMask == 0 && isolatedIO.testShowCount == 1, "receiver detaches source and restores cursor")
+isolatedIO.update(rx,needPaste:true)
+check(isolatedIO.tapMask == 1 << CGEventType.keyDown.rawValue, "pending paste only sees key down")
+isolatedIO.update(keysOnly,needPaste:false)
+check(isolatedIO.tapMask & allMouse == 0, "keyboard-only source cannot intercept pointer")
+InputBridge.testListen = false
+isolatedIO.update(tx,needPaste:false)
+check(isolatedIO.tapMask == 0 && !InputBridge.allowed(capture:true), "missing listen fails open")
+isolatedIO.update(rx,needPaste:true)
+check(isolatedIO.tapMask == 0 && isolatedIO.acceptsIncoming && InputBridge.allowed(capture:false),
+      "receiving works without input monitoring")
+InputBridge.testListen = true
+let localMouse = CGEvent(mouseEventSource:nil,mouseType:.leftMouseDown,
+                         mouseCursorPosition:CGPoint(x:3,y:4),mouseButton:.left)!
+localMouse.setIntegerValueField(.eventSourceUnixProcessID,value:0)
+for kind:CGEventType in [.leftMouseDown,.leftMouseUp,.mouseMoved,.rightMouseDown,.scrollWheel] {
+  check(!isolatedIO.intercept(kind, localMouse), "receiver passes local mouse unchanged")
+}
+let quartz = isolatedIO.testPostingSource!
+check(quartz.localEventsSuppressionInterval == 0,"no local suppression interval")
+for state:CGEventSuppressionState in [.eventSuppressionStateRemoteMouseDrag,.eventSuppressionStateSuppressionInterval] {
+  let filter = quartz.getLocalEventsFilterDuringSuppressionState(state)
+  check(filter.contains([.permitLocalMouseEvents,.permitLocalKeyboardEvents,.permitSystemDefinedEvents]),
+        "all physical input passes during synthetic drag")
+}
+print("PASS no receiver mouse filter, role changes, keyboard-only paste and unsuppressed hardware input")
+
+isolatedIO.apply(["action":"button","code":1,"down":true])
+isolatedIO.move(["x":341,"y":20])
+isolatedIO.apply(["action":"button","code":2,"down":true])
+isolatedIO.move(["x":344,"y":20])
+isolatedIO.apply(["action":"button","code":2,"down":false])
+isolatedIO.apply(["action":"button","code":1,"down":false])
+isolatedIO.apply(["action":"button","code":1,"down":true])
+isolatedIO.release()
+if #available(macOS 27, *) {
+  let numbers = isolatedIO.testEvents.map { $0.getIntegerValueField(.mouseEventNumber) }
+  check(numbers.count == 8 && numbers[0] > 0 && numbers[2] > numbers[0] && numbers[6] > numbers[2],
+        "unique increasing button numbers")
+  check(numbers == [numbers[0],numbers[0],numbers[2],numbers[0],numbers[2],numbers[0],numbers[6],numbers[6]],
+        "macOS 27 press drag release pair, including overlap and forced release")
+}
+print("PASS matched native click and drag event numbers, overlapping clicks and forced release")
+
+// Recreate a quiet network with left held while TCC changes. No refresh,
+// mouse motion or window activation is required to detect a revoked grant.
+pump(0.08)
+sender.testEvents.removeAll()
+sender.apply(["action":"button","code":1,"down":true])
+sender.apply(["action":"key","code":225,"down":true])
+check(sender.testPeerActive && sender.testEvents.first?.type == .leftMouseDown,"remote press held")
+InputBridge.testPermitted=false
+until("permission watcher withdraws stale capability") { !mac.permissions && !state(source).b("receiver_ready") }
+check(!sender.testPeerActive && sender.tapMask == 0 && sender.testEvents.suffix(2).map(\.type) == [.leftMouseUp,.flagsChanged],
+      "revoke detaches and balances remote button and modifier")
+let afterLoss = sender.testEvents.count
+sender.recoverTap()
+sender.move(["x":3,"y":4])
+sender.apply(["action":"button","code":1,"down":true])
+check(sender.testEvents.count == afterLoss && sender.tapMask == 0, "no blind re-enable or stale drag")
+InputBridge.testPermitted=true
+mac.refresh()
+pump(0.1)
+check(!sender.testPeerActive && mac.permissions && state(source).b("can_receive"), "regrant requires new focus")
+mac.prepareSettings()
+check(!state(source).b("receiver_ready") && sender.tapMask == 0, "detach before privacy settings")
+mac.leftSettings()
+pump(0.08)
+check(state(source).b("can_receive"),"leaving settings can accept a fresh handoff")
+print("PASS idle permission loss during held click and modifier, late callback and privacy settings")
+
+sender.testEvents.removeAll()
+sender.apply(["action":"button","code":1,"down":true])
+sender.localClickReceived(sender.testEvents.last)
+check(sender.testPeerActive && state(source).b("can_receive"),"our own click does not trigger local takeover")
+sender.localClickReceived(localMouse)
+check(!sender.testPeerActive && sender.testEvents.last?.type == .leftMouseUp &&
+      !state(source).b("receiver_ready"),"physical mouse priority cancels remote drag")
+pump(0.1)
+run(1.65)
+pump(0.1)
+check(mac.active && state(source).b("can_receive") && !sender.testPeerActive, "fresh entry possible without manual resume")
+sender.testEvents.removeAll()
+sender.apply(["action":"button","code":1,"down":true])
+mac.process(["kind":"input","action":"button","code":2,"down":true],age:0.8)
+check(!state(source).b("receiver_ready") &&
+      sender.testEvents.map(\.type) == [.leftMouseDown,.leftMouseUp], "stalled dispatcher releases held input without replay")
+mac.process(["kind":"input","action":"button","code":1,"down":true])
+check(sender.testEvents.count == 2,"stale queued click ignored after release")
+run(1.65)
+pump(0.08)
+check(mac.active && state(source).b("can_receive"), "dispatcher recovery allows a fresh handoff")
+print("PASS delayed UI delivery drops stale clicks and balances the held button")
+var userDisabled = 0
+let testTap = InputBridge(0) { userDisabled += 1 }
+testTap.update(tx, needPaste:false)
+testTap.capture(true)
+testTap.recoverTap(userDisabled:true)
+testTap.recoverTap()
+check(userDisabled == 1 && testTap.tapMask == 0 && testTap.testShowCount == 1,
+      "a user-disabled filter cannot be revived by a late timeout")
+sender.testEmergency()
+check(!state(source).b("active") && sender.tapMask == 0 && emergency == 1, "native emergency shortcut independent of event tap")
+print("PASS local click priority, self-event exclusion, release, cooldown and receiver emergency shortcut")

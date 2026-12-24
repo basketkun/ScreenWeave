@@ -1,0 +1,397 @@
+using System;
+using System.Linq;
+using System.IO;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Threading;
+using System.Windows.Media;
+using System.Windows.Interop;
+using Microsoft.Win32;
+using Forms=System.Windows.Forms;
+namespace ScreenWeave;
+
+sealed class Program : Application {
+    internal Engine Core=null!;
+    Radio? connection;
+    LocalUpdate? localUpdate;
+    DeviceShortcuts? shortcuts;
+    Forms.ContextMenuStrip? sendMenu;
+    readonly FilePreparation fileReader=new();
+    internal Radio Bluetooth=>connection??=new Radio(this);
+    internal ClipboardBridge Board=null!;
+    internal Input Input=null!;
+    internal JsonObject State=new();
+    internal JsonObject Map=>State.O("layout");
+    internal JsonObject Prefs=>State.O("prefs");
+    internal string Me=>State.S("id");
+    internal bool Leader=>State.B("is_leader");
+    internal static bool WaitingForFile(JsonObject j)=>j.S("type")=="inbox"&&j.S("direction")=="in"&&!j.B("started")&&!j.B("auto_accepting");
+    internal int WaitingFiles=>State.A("transfers").Count(WaitingForFile);
+    internal IEnumerable<JsonObject> Peers=>State.A("devices");
+    internal IEnumerable<JsonObject> Devices=>new[]{new JsonObject{{"id",Me},{"name",State.S("name","Windows")},{"os","Windows"},{"online",true}}}.Concat(Peers);
+    internal string DeviceName(string id)=>Devices.FirstOrDefault(d=>d.S("id")==id).S("name","离线设备");
+    internal JsonObject Display(JsonObject screen){
+        var node=screen.S("node");
+        var obj=node==Me?State:Peers.FirstOrDefault(d=>d.S("id")==node).O("info");
+        return obj.A("displays").FirstOrDefault(d=>d.S("id")==screen.S("id"))??new();
+    }
+    DeskWindow? desk;PairWindow? pairing;
+    Forms.NotifyIcon? tray;
+    readonly DispatcherTimer screenChange=new(){Interval=TimeSpan.FromMilliseconds(450)};
+    string lastNote="";bool closing, nativeAccepted;
+    IdleCursor? cover;
+    static int SelfTest(string file){
+        var temp=Directory.CreateTempSubdirectory("sw-check-");
+        try{
+            using var core=new Engine(temp.FullName);
+            var state=core.Send(new{op="state"});
+            var ds=Displays.Read();bool safe=state.B("is_leader")&&!state.B("active")&&state.O("prefs").B("manual_text")&&!state.O("prefs").B("control");
+            var monitorIds=MonitorIdentity.SelfTest()&&ds.Select(d=>d.id).Distinct().Count()==ds.Count;
+            var mouseProfiles=MouseProfiles.SelfTest(temp.FullName)&&WheelFilter.SelfTest()&&LogitechPort.SelfTest()&&Shortcut.SelfTest();
+            var radio=Radio.SelfTest();
+            var buttonRecovery=LocalMouseButtons.SelfTest();
+            var inputLoop=InputLoop.SelfTest()&&MouseHookHealth.SelfTest()&&buttonRecovery&&Input.MotionSelfTest();
+            var updates=LocalUpdate.SelfTest(temp.FullName);
+            var localConfig=ClipboardBridge.ConfigurationSelfTest();
+            var payload=new DataObject();
+            payload.SetData(DataFormats.FileDrop,new[]{Path.Combine(temp.FullName,"会议记录.pdf")});
+            var fileInbox=DeskWindow.AcceptsFiles(payload,DragDropEffects.Copy|DragDropEffects.Move)
+                &&!DeskWindow.AcceptsFiles(payload,DragDropEffects.Move)
+                &&!DeskWindow.AcceptsFiles(new DataObject(DataFormats.Text,"url"),DragDropEffects.Copy)
+                &&WaitingForFile(new JsonObject{{"type","inbox"},{"direction","in"},{"started",false}})
+                &&!WaitingForFile(new JsonObject{{"type","inbox"},{"direction","in"},{"auto_accepting",true}})
+                &&!WaitingForFile(new JsonObject{{"type","files"},{"direction","in"}})
+                &&!WaitingForFile(new JsonObject{{"type","inbox"},{"direction","out"}})
+                &&!WaitingForFile(new JsonObject{{"type","inbox"},{"direction","in"},{"started",true}});
+            var explorerSend=ExplorerSend.SelfTest();
+            var deviceShortcuts=DeviceShortcuts.SelfTest(temp.FullName);
+            var filePreparation=FilePreparation.SelfTest();
+            var success=filePreparation&&deviceShortcuts&&explorerSend&&fileInbox&&localConfig&&updates&&inputLoop&&radio&&mouseProfiles&&safe&&monitorIds&&KeyMap.FromVk[67]==6&&KeyMap.ToVk[25]==86&&state.O("layout").A("screens").Count()==ds.Count;
+            File.WriteAllText(file,JsonSerializer.Serialize(new{success,explorerSend,deviceShortcuts,filePreparation,fileInbox,safe,monitorIds,mouseProfiles,inputLoop,buttonRecovery,localConfig,updates,radio,session=Process.GetCurrentProcess().SessionId,displays=ds.Select(d=>new{d.w,d.h,d.x,d.y,d.rotation,d.scale,mirror=d.mirrors.Length}),mapped=KeyMap.ToVk.Count}));
+            return success?0:1;
+        }catch(Exception e){File.WriteAllText(file,e.ToString());return 2;}
+        finally{try{temp.Delete(true);}catch{}}
+    }
+    // A new copy must not silently reactivate an older installation.
+    // Never manage programs in a different user session.
+    static bool OfferSwitch(Mutex singleton){
+        try{
+            using var self=Process.GetCurrentProcess();
+            var old=Process.GetProcessesByName(self.ProcessName).FirstOrDefault(p=>p.Id!=self.Id&&p.SessionId==self.SessionId);
+            if(old==null)return false;
+            var exe=old.MainModule?.FileName;if(exe==null||String.Equals(exe,Environment.ProcessPath,StringComparison.OrdinalIgnoreCase))return false;
+            string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs");
+            var dir=Path.GetDirectoryName(exe);
+            if(!string.Equals(Path.GetDirectoryName(dir),root,StringComparison.OrdinalIgnoreCase)
+                ||!(Path.GetFileName(dir)??"").StartsWith("ScreenWeave-Test",StringComparison.OrdinalIgnoreCase))return false;
+            if(MessageBox.Show("另一份屏间试用版仍在运行。现在切换到这一版？\n\n请先松开键鼠并完成文件传输。继续会退出原试用版，共享短暂中断，配对和布局保留。",
+                "屏间 · 切换版本",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return false;
+            try{
+                using var end=EventWaitHandle.OpenExisting(@"Local\ScreenWeave_ExitForUpdate");
+                end.Set();
+            }catch(WaitHandleCannotBeOpenedException){
+                // Early test builds have no quit event. Use only with the
+                // local user's confirmation above and only for that exact build.
+                if(!old.HasExited&&string.Equals(old.MainModule?.FileName,exe,StringComparison.OrdinalIgnoreCase))old.Kill(false);
+            }
+            if(!old.WaitForExit(6500)){MessageBox.Show("请在托盘退出旧版屏间，再打开新版。","屏间");return false;}
+            try{return singleton.WaitOne(2500);}catch(AbandonedMutexException){return true;}
+        }catch{return false;}
+    }
+    [STAThread]static int Main(string[] args){
+        Displays.SetProcessDpiAwarenessContext(new IntPtr(-4));
+        bool direct=args.Length>0&&args[0]==ShellLinks.Direct;
+        bool manual=args.Length>0&&args[0]==ShellLinks.Manual;
+        string[]? selection=direct?args:manual?args[1..]:null;
+        if(selection!=null&&(ExplorerSend.Parse(selection) is not {} request || direct!=(request.Ticket!=null))){
+            MessageBox.Show("请一次选择 1 至 128 个本机文件或文件夹。","屏间 · 发送到设备");return 2;
+        }
+        if(args.Length>1&&args[0]=="--self-test")return SelfTest(args[1]);
+        if(args.Length>1&&args[0]=="--preview")return DeskWindow.Preview(args[1]);
+        if(args.Length>0&&args[0]=="--request-update")
+            return args.Length==2&&int.TryParse(args[1],out var pid)&&pid>0?LocalUpdate.Request(pid):2;
+        bool replacing=args.Length>0&&args[0]=="--take-over";
+        bool staged=args.Length>0&&args[0]=="--staged-update";
+        if(staged&&(args.Length!=2||args[1]!="0.3.5.2"))return 2;
+        string? previous=null;
+        if(replacing&&!LocalUpdate.WaitForPrevious(args,out previous))return 5;
+        using var singleton=new Mutex(true,@"Local\ScreenWeave_Desk_Instance_1",out bool owns);
+        if(direct){
+            // Never launch or switch the input owner for a stale destination.
+            if(!owns&&ExplorerSend.Forward(selection!))return 0;
+            MessageBox.Show("无法联系原来的屏间进程。请检查文件传输记录，重新打开右键菜单。","屏间 · 发送到设备");
+            return 2;
+        }
+        if(!owns&&selection!=null){
+            if(ExplorerSend.Forward(selection))return 0;
+            MessageBox.Show("屏间未能接收这次选择。请先处理已选文件，或检查运行中的屏间是否支持右键发送。","屏间 · 发送到设备");
+            return 2;
+        }
+        if(!owns&&replacing)return 5;
+        if(!owns&&!(staged?LocalUpdate.Migrate(args,singleton,out previous):OfferSwitch(singleton))){
+            try{using var open=EventWaitHandle.OpenExisting(@"Local\ScreenWeave_Open_1");open.Set();}catch{}
+            return 0;
+        }
+        using var show=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\ScreenWeave_Open_1");
+        using var end=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\ScreenWeave_ExitForUpdate");
+        var app=new Program{ShutdownMode=ShutdownMode.OnExplicitShutdown};
+        var endWait=ThreadPool.RegisterWaitForSingleObject(end,(_,_)=>app.Dispatcher.BeginInvoke(()=>{
+            if(app.fileReader.Busy||app.State.A("transfers").Any(t=>t.B("started"))){app.Notice("请先完成文件传输，再更新屏间");return;}
+            app.Shutdown();
+        }),null,Timeout.Infinite,false);
+        var wait=ThreadPool.RegisterWaitForSingleObject(show,(_,_)=>app.Dispatcher.BeginInvoke(app.Open),null,Timeout.Infinite,false);
+        bool startupFailed=false;
+        using var explorer=new CancellationTokenSource();
+        try{
+            app.Initialize();
+            if(selection!=null)app.Dispatcher.BeginInvoke(()=>app.ChooseFromMenu(selection));
+            else if(!replacing&&!args.Contains("--background"))app.Open();
+            ExplorerSend.Listen((request,stop)=>app.Dispatcher.InvokeAsync(()=>app.ReceiveExplorer(request),
+                DispatcherPriority.Normal,stop).Task,explorer.Token);
+            return app.Run();
+        }
+        catch(Exception e){
+            startupFailed=true;
+            if(previous==null)MessageBox.Show(e.Message,"屏间 · 无法启动",MessageBoxButton.OK,MessageBoxImage.Error);
+            return 1;
+        }
+        finally{
+            explorer.Cancel();endWait.Unregister(null);wait.Unregister(null);app.Cleanup();
+            if(startupFailed&&previous!=null){singleton.ReleaseMutex();singleton.Dispose();LocalUpdate.Restore(previous);}
+        }
+    }
+    void Initialize(){
+        Core=new Engine();Board=new ClipboardBridge(Core,Dispatcher){Notify=Notice};
+        Input=new Input(Core,Board,Dispatcher){Notify=Notice,CaptureChanged=Capture};
+        tray=new Forms.NotifyIcon{Icon=System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!),Visible=true,Text="屏间"};
+        tray.DoubleClick+=(_,_)=>Open();
+        tray.BalloonTipClicked+=(_,_)=>{if(WaitingFiles>0){Open();desk?.Navigate(2);}};
+        var menu=new Forms.ContextMenuStrip();menu.Opening+=(_,_)=>BuildMenu(menu);tray.ContextMenuStrip=menu;
+        screenChange.Tick+=(_,_)=>{screenChange.Stop();Input.DisplaysChanged();Command(new{op="displays",displays=Displays.Read()});};
+        SystemEvents.UserPreferenceChanged+=ThemeChanged;
+        SystemEvents.DisplaySettingsChanged+=DisplayChanged;
+        SystemEvents.PowerModeChanged+=PowerChanged;
+        SystemEvents.SessionSwitch+=SessionChanged;
+        Core.Send(new{op="receiver_ready",enabled=true,native_ack=true});
+        shortcuts=DeviceShortcuts.Installed();
+        Core.Listen(Dispatcher,ProcessEvent);Refresh();
+        localUpdate=LocalUpdate.Listen(Dispatcher,()=>!closing&&sendMenu==null&&!fileReader.Busy&&LocalUpdate.Idle(Core.Send(new{op="state"})),()=>Shutdown());
+    }
+    void BuildMenu(Forms.ContextMenuStrip menu){
+        menu.Items.Clear();
+        menu.Items.Add("屏间 · "+State.S("status")).Enabled=false;
+        menu.Items.Add("打开屏间",null,(_,_)=>Open());
+        menu.Items.Add(State.B("active")?"暂停共享":"恢复共享",null,(_,_)=>Toggle());
+        if(State.B("source")&&Map.B("mouse")){
+            var locked=State.B("cursor_locked");
+            menu.Items.Add((locked?"解除光标锁定":"锁定在当前设备")+(Prefs.B("scroll_lock")?"    Scroll Lock":""),null,
+                (_,_)=>Command(new{op="cursor_lock",enabled=!locked}));
+        }
+        menu.Items.Add("鼠标与快捷键",null,(_,_)=>{Open();desk?.Navigate(4);});
+        foreach(var peer in Peers.Where(d=>d.B("can_wake"))){
+            var target=peer.S("id");
+            menu.Items.Add("点亮 "+peer.S("name"),null,(_,_)=>Command(new{op="wake_display",id=target}));
+        }
+        menu.Items.Add("添加设备…",null,(_,_)=>Pair());
+        if(Prefs.B("clipboard"))foreach(var d in Peers.Where(p=>p.B("ready")&&p.O("info").B("clipboard"))){
+            var id=d.S("id");menu.Items.Add("发送剪贴板到 "+d.S("name"),null,(_,_)=>Command(new{op="read",to=id}));
+        }
+        menu.Items.Add(WaitingFiles>0?$"查看待接收文件（{WaitingFiles}）":"文件传输",null,(_,_)=>{Open();desk?.Navigate(2);});
+        foreach(var j in State.A("transfers").Where(j=>j.S("type")=="files"&&j.S("direction")=="in"&&!j.B("started"))){
+            var id=j.S("id");menu.Items.Add("粘贴 "+j.S("name")+" 到…",null,(_,_)=>Board.Choose(id));
+        }
+        menu.Items.Add("打开接收文件夹",null,(_,_)=>OpenInbox());
+        menu.Items.Add(new Forms.ToolStripSeparator());menu.Items.Add("退出屏间",null,(_,_)=>Shutdown());
+    }
+    bool ReceiveExplorer(ExplorerSend.Request request){
+        if(closing)return false;
+        if(request.Ticket==null)return ChooseFromMenu(request.Files);
+        SendFromMenu(request.Ticket,request.Files);
+        return true;
+    }
+    // Old generic shortcut or cold start. A small native cursor menu is the
+    // only fallback. Never auto-select a sole device or open the main window.
+    bool ChooseFromMenu(string[] files){
+        if(closing||sendMenu!=null)return false;
+        var menu=sendMenu=new Forms.ContextMenuStrip{ShowImageMargin=false};
+        void Populate(){
+            menu.Items.Clear();
+            foreach(var target in State.A("file_targets")){
+                string ticket=target.S("ticket");
+                menu.Items.Add(target.S("label").Replace("&","&&"),null,(_,_)=>SendFromMenu(ticket,files));
+            }
+        }
+        Populate();
+        if(menu.Items.Count==0){
+            menu.Items.Add("等待在线设备…").Enabled=false;
+            // A single event subscription while open, no refresh timer.
+            void Joined(){
+                if(!State.A("file_targets").Any())return;
+                fileTargetsChanged-=Joined;
+                if(sendMenu==menu)Populate();
+            }
+            fileTargetsChanged+=Joined;
+            menu.Closed+=(_,_)=>fileTargetsChanged-=Joined;
+        }
+        menu.Closed+=(_,_)=>{sendMenu=null;Dispatcher.BeginInvoke(menu.Dispose);};
+        menu.Show(Forms.Cursor.Position);
+        return true;
+    }
+    event Action? fileTargetsChanged;
+    void SendFromMenu(string ticket,string[] paths)=>PrepareFiles(new{op="send_to",ticket,paths});
+    bool PrepareFiles(object request){
+        if(closing)return false;
+        var pending=fileReader.TryRead(()=>Core.Send(request));
+        if(pending==null){Notice("发送失败，已有多项文件正在准备");return false;}
+        _=Report();
+        return true;
+        async Task Report(){
+            JsonObject result;
+            try{result=await pending;}
+            catch(Exception){result=new JsonObject{{"error","未能读取所选文件，请稍后重试。"}};}
+            if(closing||result.B("ok"))return;
+            string message=result.S("error","未发送，请重新选择文件和设备。");
+            if(desk?.IsActive==true)desk.Status(message);
+            else tray?.ShowBalloonTip(2400,"屏间 · 未发送",message,Forms.ToolTipIcon.Warning);
+        }
+        // Successful offers arrive via the existing transfer-state notification.
+    }
+    internal void Open(){
+        if(desk==null){desk=new DeskWindow(this);desk.Closed+=(_,_)=>desk=null;}
+        desk.Show();if(desk.WindowState==WindowState.Minimized)desk.WindowState=WindowState.Normal;desk.Activate();
+    }
+    internal void Pair(){
+        if(pairing==null){
+            Core.Send(new{op="pairing",enabled=true});
+            pairing=new PairWindow(this);
+            pairing.Closed+=(_,_)=>{pairing=null;connection?.Dismiss();if(!closing)Command(new{op="pairing",enabled=false});};
+        }
+        pairing.Show();pairing.Activate();
+    }
+    void ThemeChanged(object? sender,UserPreferenceChangedEventArgs e){
+        Dispatcher.BeginInvoke(()=>{
+            if(closing)return;
+            bool before=UI.Dark;UI.ThemeChanged();
+            if(before==UI.Dark)return;
+            if(desk!=null){UI.ApplyFrame(desk);desk.RefreshState();}
+        });
+    }
+    void DisplayChanged(object? _,EventArgs args)=>Dispatcher.BeginInvoke(()=>{screenChange.Stop();screenChange.Start();});
+    void PowerChanged(object? _,PowerModeChangedEventArgs args){
+        if(args.Mode is PowerModes.Suspend or PowerModes.Resume)Dispatcher.BeginInvoke(()=>Command(new{op="suspend",enabled=args.Mode==PowerModes.Suspend}));
+    }
+    void SessionChanged(object? _,SessionSwitchEventArgs args){
+        if(args.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionUnlock)Dispatcher.BeginInvoke(()=>Command(new{op="suspend",enabled=args.Reason==SessionSwitchReason.SessionLock}));
+    }
+    internal void Notice(string text){
+        if(closing||string.IsNullOrWhiteSpace(text))return;
+        if(pairing!=null)pairing.Status(text);else if(desk!=null)desk.Status(text);
+        else if(tray!=null&&text.Contains("失败"))tray.ShowBalloonTip(2800,"屏间",text,Forms.ToolTipIcon.Info);
+    }
+    Process? beacon;
+    internal void Advertise(){
+        if(beacon!=null&&!beacon.HasExited){Notice("已开启临时发现，请在平板上选择快速关联");return;}
+        try{
+            beacon?.Dispose();
+            var p=new Process{StartInfo=new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory,"ScreenWeave.Bluetooth.exe")){UseShellExecute=false},EnableRaisingEvents=true};
+            p.Exited+=(_,_)=>Dispatcher.BeginInvoke(()=>{
+                if(!closing&&p==beacon)Notice(p.ExitCode==0?"临时发现已结束":"蓝牙广播失败，请打开蓝牙或在平板上按名称选择。");
+            });
+            if(!p.Start()){p.Dispose();throw new InvalidOperationException();}
+            beacon=p;
+            Notice("蓝牙发现开启 2 分钟。在平板的设备与权限中展开更多设置，选择系统设备关联。");
+        }catch{Notice("蓝牙发现失败，请使用系统蓝牙设置。");}
+    }
+    internal void OpenInbox(){
+        try{string path=Prefs.S("inbox");Directory.CreateDirectory(path);Process.Start(new ProcessStartInfo(path){UseShellExecute=true});}catch(Exception ex){Notice(ex.Message);}
+    }
+    internal bool SendFiles(string to,string mode,string epoch,string[] paths){
+        if(closing||paths.Length is 0 or >128||mode is not ("inbox" or "drop"))return false;
+        if(epoch.Length==0||Map.S("epoch")!=epoch){Notice("连接已变化，请重新选择设备。");return false;}
+        return PrepareFiles(new{op="share",to,type=mode,manual=true,paths,epoch});
+    }
+    internal void Command(object data){
+        if(closing)return;
+        var r=Core.Send(data);Refresh();if(r.S("error").Length>0)Notice(r.S("error"));
+    }
+    internal void Pref(string k,object val)=>Command(new{op="prefs",values=new Dictionary<string,object>{{k,val}}});
+    internal void Group(string k,object val)=>Command(new Dictionary<string,object>{{"op","layout"},{k,val}});
+    internal void Toggle(){
+        if(!Leader&&Map.B("paused")&&!State.B("halted")){Notice("请在主设备恢复全局共享");return;}
+        Command(new{op="pause",paused=State.B("active")});
+    }
+    void ProcessEvent(JsonObject e){
+        if(closing)return;
+        switch(e.S("kind")){
+            case "progress":
+                string job=e.S("id");double bytes=e.D("bytes");
+                var active=State.A("transfers").FirstOrDefault(t=>t.S("id")==job&&t.B("started"));
+                if(active!=null){active["bytes"]=bytes;desk?.Progress(job,bytes);}
+                break;
+            case "changed":Refresh();break;
+            case "agent_scan":AgentAccess.Scan(Core,e);break;
+            case "native_enter":
+                nativeAccepted=State.B("can_receive") && !e.B("login") && Map.S("epoch")==e.S("epoch")
+                    && Input.ReadyForInput() && Core.Send(new{op="native_confirm",token=e["token"]?.GetValue<ulong>()}).B("ok");
+                break;
+            case "native_poll":
+                if(nativeAccepted && Input.ReadyForInput())
+                    Core.Send(new{op="native_alive",token=e["token"]?.GetValue<ulong>()});
+                break;
+            case "native_late":
+                nativeAccepted=false;Input.Release();
+                Core.Send(new{op="receiver_ready",enabled=false,reason="stale"});
+                Core.Send(new{op="receiver_ready",enabled=true});break;
+            case "motion":if(nativeAccepted||e.B("warp"))Input.Move(e.D("x"),e.D("y"));break;
+            case "input":if(nativeAccepted)Input.Apply(e);break;
+            case "release":nativeAccepted=false;State["remote"]=false;Input.Release();break;
+            case "focus":
+                State["remote"]=e.B("remote");State["focus"]=e.S("to");
+                if(e.B("remote") && Peers.Any(d=>d.S("id")==e.S("to")&&d.O("info").B("locked")&&d.O("info").S("login_session").Length>0))
+                    if(Peers.Any(d=>d.S("id")==e.S("to")&&d.S("os")=="Android"))
+                        tray?.ShowBalloonTip(2500,"屏间 · 平板已锁屏","仅鼠标可用。按住左键上滑，手动操作系统界面。Ctrl + Alt + Esc 收回控制。",Forms.ToolTipIcon.Info);
+                    else tray?.ShowBalloonTip(2500,"屏间 · Mac 已锁屏","请先确认 Mac 上的指针能移动，再手动输入。Ctrl + Alt + Esc 可收回控制。",Forms.ToolTipIcon.Info);
+                break;
+            case "capture":
+                Input.Capture(e.B("enabled"));break;
+            case "invalidate":Board.Invalidate(e.B("clipboard_only"));break;
+            case "identify":Displays.Identify(State);break;
+            case "read_clipboard":Board.Read(e);break;
+            case "confirm_file":Board.ConfirmFile(e.S("id"));break;
+            case "clip_begin":Board.BeginImage(e);break;
+            case "clip_text":case "clip_image":Board.Receive(e);break;
+            case "clip_files":Board.Offer(e);Refresh();break;
+            case "file_request":
+                Refresh();
+                if(WaitingFiles>0)tray?.ShowBalloonTip(3500,"屏间 · 有文件待接收","打开「文件传输」查看文件并决定是否接收。",Forms.ToolTipIcon.Info);
+                break;
+            case "received":Notice($"已接收 {e.Strings("paths").Count()} 项");break;
+            case "overrun":Command(new{op="pause",paused=true});break;
+        }
+    }
+    void Capture(bool enabled){
+        if(enabled){cover??=new IdleCursor();cover.Place();}
+        else{cover?.Close();cover=null;}
+    }
+    void Refresh(){
+        State=Core.Send(new{op="state"});shortcuts?.Update(State);fileTargetsChanged?.Invoke();Board.UpdateSession(State);Board.Prune(State);Input.Update(State);
+        if(tray!=null)tray.Text="屏间 · "+(WaitingFiles>0?$"{WaitingFiles} 个文件请求待接收":State.A("transfers").Any(t=>t.S("direction")=="out"&&t.S("type")=="inbox")?"正在发送或等待接收":State.B("cursor_locked")?"光标已锁定":State.S("status"));
+        if(State.A("pending").Any()&&pairing==null)Pair();
+        pairing?.RefreshPeers();desk?.RefreshState();
+        if(lastNote!=State.S("message")){lastNote=State.S("message");Notice(lastNote);}
+    }
+    void Cleanup(){
+        if(closing)return;closing=true;localUpdate?.Dispose();
+        SystemEvents.UserPreferenceChanged-=ThemeChanged;
+        SystemEvents.DisplaySettingsChanged-=DisplayChanged;SystemEvents.PowerModeChanged-=PowerChanged;SystemEvents.SessionSwitch-=SessionChanged;
+        if(beacon!=null){try{if(!beacon.HasExited)beacon.Kill();}catch{}beacon.Dispose();beacon=null;}
+        sendMenu?.Dispose();screenChange.Stop();connection?.Dispose();Input?.Dispose();shortcuts?.Dispose();Core?.Dispose();if(tray!=null){tray.Visible=false;tray.Dispose();}
+    }
+    protected override void OnExit(ExitEventArgs e){Cleanup();base.OnExit(e);}
+}

@@ -1,0 +1,17 @@
+name: 功能建议
+description: 描述希望简化的使用场景
+title: "[建议] "
+body:
+  - type: textarea
+    id: context
+    attributes:
+      label: 你想完成什么操作？
+      description: 请用通用名称描述设备和布局，不要提供个人信息。
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: 现在卡在哪一步？希望怎样完成？
+    validations:
+      required: true

@@ -1,0 +1,162 @@
+# 实现与构建
+
+改动上手步骤、权限或故障恢复时，先核对[交互设计与验收](交互设计.md)。[回归记录](QA.md)区分隔离测试、模拟器与实际设备。
+
+## 参考项目与取舍
+
+- [Input Leap 3.0.3 的 macOS 实现](https://github.com/input-leap/input-leap/blob/aac3e88/src/lib/platform/OSXScreen.mm) 提供键鼠切换、光标显隐、点击计数和监听恢复的参考。屏间用公开的 Core Graphics 接口平衡本进程的光标显隐，并在成功切换时恢复鼠标与光标的关联。
+- 对照 [Input Leap 的接收端事件处理](https://github.com/input-leap/input-leap/blob/aac3e88/src/lib/platform/OSXScreen.mm#L1815-L1845) 分离捕获和接收。Mac 仅接收时没有鼠标过滤器。观察本机点击只用 AppKit 的事件副本，紧急暂停使用独立快捷键。权限变化和 macOS 27 事件编号分别参考 Deskflow 的 [权限撤销处理](https://github.com/deskflow/deskflow/pull/9579) 和 [鼠标按下与拖动配对](https://github.com/deskflow/deskflow/pull/9991)。
+- 对照 [Deskflow 的切屏检查](https://github.com/deskflow/deskflow/blob/addae3148a612d1dd2c0fb294e99f7c499ddbba0/src/lib/server/Server.cpp#L342-L460)，共享核心在任一鼠标键按下时阻止跨设备，不再探测文件拖动。Mac、Windows 和 Android 的原生事件循环分别确认接管。接收端等待本机确认 450 毫秒，来源等待远端确认 650 毫秒。控制期间检查界面响应，1.5 秒无应答后撤回输入。超时按周期检查，不限制用户正常长按时长。
+- [Lan Mouse 的捕获接口](https://github.com/feschber/lan-mouse/blob/4819d8796f7b7b7dcb92dc9085c32e0d867bf7bb/input-capture/src/lib.rs#L52-L65) 可按方向建立边缘。屏间要在同一台设备的两块显示器之间插入其他机器，还要按屏幕标识和相交区间计算入口，因此使用独立的原生适配与几何计算。
+- [TwinDesk 多屏说明](https://github.com/InukaAsith/TwinDesk/blob/100434394f6740c200fc1f88b385e0f10cad5e7e/docs/mesh.md) 用于评估设备拓扑和同机通行。
+- 文件选择参考 [LocalSend 的目录遍历](https://github.com/localsend/localsend/blob/c9c3e3fc01fbf96a835838b067a30f51787344bc/app/lib/provider/selection/selected_sending_files_provider.dart#L149-L193)，交互沿用[预告、接收和取消流程](https://github.com/localsend/protocol)。直接复用和改编的模块见[第三方声明](NOTICES.md#localsend)。屏间仅在自己的已配对连接上交换请求和数据，与 LocalSend 客户端不直接互通。
+
+- [KDE Connect Android](https://github.com/KDE/kdeconnect-android/blob/master/src/main/java/org/kde/kdeconnect/BackgroundService.kt) 与 [LocalSend Android 前台服务](https://github.com/localsend/localsend/blob/main/packages/localsend_isolates/lib/util/foreground_service.dart) 用于对照前台服务与后台连接的生命周期。系统电源策略仍可能中断网络。
+- [Mouser 的 Windows 鼠标处理](https://github.com/TomBadash/Mouser/blob/7bd6737d8/core/mouse_hook_windows.py#L456-L477) 是异步合并滚动量的参考。屏间独立实现，在读取线程丢弃本机不需要的镜像报告，只合并同向且尚未处理的增量。换向、按键和控制权切换会断开合并。
+- [罗技 HID++ 文档](https://github.com/Logitech/cpg-docs/blob/master/hidpp20/README.rst)、[Solaar](https://github.com/pwr-Solaar/Solaar/blob/master/lib/logitech_receiver/hidpp20.py) 和 [logiops 配置说明](https://github.com/PixlOne/logiops/wiki/Configuration) 用于核对支持的报告、滚轮和手势。屏间独立解析鼠标事件。安装包不包含它们的程序和驱动。
+
+- 边缘停留和热角沿用 [Input Leap 的切屏选项](https://github.com/input-leap/input-leap/blob/master/src/gui/src/ServerConfig.cpp)，光标锁定参考 [Synergy 的 Scroll Lock 操作](https://support.symless.com/hc/en-us/articles/35717910345233-Locking-and-unlocking-the-cursor-in-Synergy)。沿用屏间三端共同的边缘交点、焦点确认、超时释放与紧急暂停路径。同设备的多块显示器之间不会附加延迟。Mac 没有 Scroll Lock 的键盘可使用菜单栏。
+- 控件查询参考 [agent-browser 的短引用](https://github.com/vercel-labs/agent-browser/blob/main/skill-data/core/references/snapshot-refs.md) 和 [OpenClaw 的浏览器操作](https://docs.openclaw.ai/cli/browser)。入口直接使用 [官方 MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) 处理协议初始化、工具清单和标准输入输出传输。短编号只存在于当前进程，控件查找每次都向目标重新请求。适配器按同一屏幕和查询生成差量，点击时目标端重新核对窗口与原生控件。安装 uv 后使用 `python3 tests/agent_mcp.py` 运行隔离测试，测试器按发布锁文件启动适配器。三端直接使用系统原生辅助功能接口，无需安装浏览器扩展。
+
+## 模块与边界
+
+Rust 核心在 `core/src`。桌面与 Android 共用显示器几何、角色、心跳、剪贴板策略和文件传输。Quinn + rustls 建立双向 TLS 1.3 连接。首次连接由两端通过一次性四位码或人工比对会话数字相互确认，长期配对保存证书指纹。四位码使用 [RustCrypto SPAKE2](https://docs.rs/spake2/0.4.0/spake2/) 交换，并将确认消息绑定到本次连接和配对方向。配对码不会写入配置或发现广播。关闭配对窗口、锁屏或进入睡眠后取消未完成的新配对。未配对的设备不能发送操作。桌面配置和密钥由各端持有。局域网发现只提供候选地址，不能代替信任。当前仅限私有、链路本地和回环 IPv4，未实现跨互联网代理、扫码或公网转发。
+
+每块屏幕使用设备 ID 与系统标识组成的键。Windows 调用 QueryDisplayConfig、GetMonitorInfo 和 DPI API，macOS 结合 Core Graphics 和 NSScreen，Android 注册 DisplayManager 的变化通知。[Windows 显示路径](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-querydisplayconfig)和 [Android 外接显示器](https://developer.android.com/develop/ui/compose/layouts/adaptive/support-connected-displays)在系统与设备之间存在差异。同型号无法确定时提示核对编号。Windows 在显示路径可用时，使用 [SetupAPI 读取显示器设备信息](https://learn.microsoft.com/en-us/windows/win32/api/setupapi/nf-setupapi-setupdiopendevregkey)，优先使用校验通过且可区分的 EDID 序列号生成标识。缺失时退回连接路径，原始序列号不进入网络消息。Mac 优先使用系统 UUID，遇到重复时另加当前屏幕编号。安卓将 [产品信息](https://developer.android.com/reference/android/view/Display#getDeviceProductInfo()) 或名称与支持的分辨率结合，同一组里重名的面板另以运行时编号区分。换接口、驱动或接入同型号设备后，仍应核对实际位置。Android 16 的 36.1 版接口起，在系统提供有效[显示拓扑](https://developer.android.com/reference/android/hardware/display/DisplayManager#getDisplayTopology())时，按鼠标可达性区分可操作的屏幕，并按拓扑与像素密度定位。较旧系统及厂商未返回有效拓扑时，外接屏先按独立屏幕排列，可以在安卓本机的共享设置中修正扩展或镜像状态。
+
+主设备发出带版本的布局。从端也要独立确认主设备在线。来源与接收端必须互相信任。指针按相交边第一次碰撞处理，单次大位移不跳过中间设备。按键和鼠标点击走有序流。滚动、侧键、失焦释放和紧急暂停由原生层处理。安卓使用[指针捕获](https://developer.android.com/develop/ui/views/touch-and-input/gestures/movement#pointer-capture)、无障碍手势和 [Android 13 输入连接](https://developer.android.com/reference/android/accessibilityservice/InputMethod.AccessibilityInputConnection)。不依赖 Root，不安装另一套系统输入法。
+
+## 连接与控制
+
+- `profiles.rs` 把方案按键鼠来源分组，每组保存一个当前选择。旧位置迁移到默认排列，切换来源前保存当前方案。切换主设备时在已确认的交接中传递方案，临时配对不接受方案库。
+- `guest.rs` 为临时连接设置两小时上限，断开时撤销。写入配置前移除临时设备及关联的位置。已存在的长期配对不因“仅本次配对”降级。
+- `bluetooth.rs` 将原有 QUIC 数据包通过带长度的帧交给系统 RFCOMM 通道。Mac 使用 IOBluetooth，Windows 使用 [Winsock RFCOMM](https://learn.microsoft.com/en-us/windows/win32/bluetooth/bluetooth-and-socket)，Android 使用 BluetoothSocket。仅本机进程通过一次性票据接入桥接端口。系统蓝牙配对与屏间配对分别验证。Android 本机热点和普通网络使用同一局域网协议。
+- `assistant.rs` 让目标端保留本机控件引用，只返回筛选后可点击的短名称与编号。下一次请求会重新解析目标窗口和控件，其中按编号点击还要匹配上次查询、目标屏幕和有效期。Mac 使用 AXPress，Windows 使用 UI Automation，Android 使用 AccessibilityNodeInfo。桌面端本机接口默认开启，仅监听回环地址。关闭后不再接受请求，客户端从本机当前会话读取连接信息。查询结果仅在客户端内存中计算差量，详见[使用指南](使用指南.md)。
+
+## 输入、唤醒和退出
+
+- 参照 Input Leap 的[按键释放顺序](https://github.com/input-leap/input-leap/blob/master/src/lib/server/Server.cpp#L1628-L1647)和[独立鼠标按键事件](https://github.com/input-leap/input-leap/blob/master/src/lib/platform/OSXScreen.mm#L476-L541)，单击不额外合成同坐标的移动。屏间的按钮消息仍携带绝对坐标，以便在移动包丢失时校准。随后的移动携带最近按键序号，用于处理跨通道乱序。
+
+- Windows 参照 [Input Leap](https://github.com/input-leap/input-leap/blob/master/src/lib/platform/MSWindowsScreen.cpp#L210-L221) 和 [Deskflow](https://github.com/deskflow/deskflow/blob/addae3148a612d1dd2c0fb294e99f7c499ddbba0/src/lib/platform/MSWindowsScreen.cpp#L183-L195) 随桌面状态恢复监听。原始输入仍活跃、低级监听持续沉默时才安排修复。前台变化允许再次检测，排队期间恢复则取消。修复后只收到 1 至 7 次回调又中断时，静默期过后也能重新检测。同一段持续只有原始输入的报告不会引起反复重装。
+- 本机鼠标按下后丢失松开时，仅对本机监听实际见过的按键，在前台和桌面状态可读时用 [GetAsyncKeyState](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getasynckeystate) 高位做两次间隔采样。都已松开时清理本地记录，真实按住没有固定超时。不能把这个判断用于模拟远端点击。
+
+- macOS 的[安全输入](https://developer.apple.com/library/archive/technotes/tn2150/_index.html)与屏幕锁定分别处理。进入安全输入后，释放之前按住的键、撤销待写入的剪贴板内容并停止采集本机键盘。指定的 Windows 仍可发送手动按键，排除侧键合成的快捷操作和旧协议中来源不明的按键。已解锁会话仍可接收普通鼠标事件。系统监听超时后重新启用监听，保留接收端正在进行的鼠标拖动。
+- Windows 在启动、设备变化或直连中断后重新发现鼠标。Bolt 和蓝牙鼠标恢复活动时再次检测，连续失败时延长重试间隔。停止共享时取消读取。兼容软件模拟的侧键需单独启用。
+
+- macOS 把退出当前用户、整机睡眠、显示器熄灭和锁屏分开处理。默认锁定时停止输入。用户可在解锁状态为一台长期配对的 Windows 开启亮屏后的手动输入，要求该机正在提供键盘和鼠标。接收时再次检查当前控制台、已登录状态、可见锁屏和本次会话标识。接收可信来源的点亮请求使用 [IOPMAssertionDeclareUserActivity](https://developer.apple.com/documentation/iokit/1557127-iopmassertiondeclareuseractivity)。主机保持连接的选项只在活动会话中请求保持运行。解锁切换时清理旧事件。软件不存储密码，不处理 FileVault 或开机登录。
+- 升级检查从独立的应用进程运行。用 Finder 打开候选版本时保留原版，或用 `open -n -g -W --stdout /tmp/screenweave-status.txt "/path/to/屏间.app" --args --permissions-status` 读取报告。检查路径先于钥匙串、网络和系统事件监听初始化。直接通过有权限的终端运行内部二进制可能继承终端的授权状态，不能用它判断 Finder 启动的结果。
+- Windows 使用标准鼠标侧键和横轮事件，并在支持的 MX Master 3S 上读取 HID++ 报告。仅使用设备类别和厂商、产品标识保存设置。不会把硬件路径与序列号写入配置。软件没有写入设备持久设置。驱动是否已对特定按键启用报告，可能影响能接收的事件。
+- Android 常规模式用无障碍服务处理连续手势。可选原生模式经 [Shizuku API](https://github.com/RikkaApps/Shizuku-API) 连接独立鼠标服务，只开放鼠标操作和释放接口。每次绑定核对尝试对象，释放旧回调，拒绝迟到连接。短时失败一轮最多重试三次，失败后进入冷却，前台恢复或后续符合条件的活动可以再次启动。重试期间走触控，已开始的触控拖动保持到松开。暂停和断开取消重试。系统仍可能限制管理器运行，参见 [Shizuku 使用指南](https://shizuku.rikka.app/zh-hans/guide/setup/)。
+- 息屏期间禁止原生输入，保留已有的非守护服务绑定。原因在于 [Shizuku 创建用户服务时需要联系管理器](https://github.com/RikkaApps/Shizuku/blob/master/starter/src/main/java/moe/shizuku/starter/ServiceStarter.java#L82-L110)，而[三星可能限制后台应用](https://developer.samsung.com/mobile/app-management.html)。`PointerSession` 只为同一长期来源保留连接，休眠期间不创建工作进程。亮屏后允许短暂等待重连，超时、撤权、暂停和退出均清理。恢复输入时核对权限与 Binder 状态，不启动管理器窗口。
+- Android 更新只恢复上一次实际运行的长期共享。使用系统发送的 `MY_PACKAGE_REPLACED`，保留主动退出，不启动前台页面。系统对后台启动仍有[前台服务限制](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start)。
+- Android 前台服务负责会话。息屏后停止低延迟 Wi-Fi 请求，根据用户的保持连接选项与会话状态管理限时唤醒锁。主动放弃连接、断线或暂停时释放。[Android 唤醒锁指引](https://developer.android.com/develop/background-work/background-tasks/awake/wakelock/best-practices)。可选蓝牙系统关联和悬浮控制都不能替代原有配对，也无法保证系统永远不冻结应用。
+- 当长期配对的 Windows 作为当前键鼠来源，Android 在允许保持连接和碰边唤醒时，通过[系统 NSD](https://developer.android.com/develop/connectivity/wifi/use-nsd) 订阅本次息屏的临时标记。Windows 断连后碰边，复用现有 mDNS 服务发布约 3 秒的通知。应用只以匹配的通知请求恢复已有连接，忽略公告里的地址，不从中执行任何操作。在 7 秒内重新验证配对身份、当前屏幕排列、息屏标记和碰边意图均有效后才能请求点亮。冻结期间系统是否投递回调取决于设备与网络，超时后给出电源键提示。
+- 运行时，局域网发现会在当前网络发布设备显示名、系统类别、服务端口和随机生成的设备身份标识。公开包只含合成场景，不包含已经配对的设备、用户输入、文件历史或个人鼠标方案。仅在可信局域网启用共享。
+
+- Android 通过 [Activity.setTurnScreenOn](https://developer.android.com/reference/android/app/Activity#setTurnScreenOn(boolean)) 点亮屏幕。仅指定 Windows 可在亮屏锁定时手动移动指针和操作左键。使用公开的无障碍手势接口，每次派发检查系统锁屏、屏幕和会话状态，不调用原生鼠标服务，不自动提交验证。
+
+## 工具链
+
+验证环境为 Apple Silicon、Swift 命令行工具、Rust 1.100、LLVM-MinGW 的 gnullvm 目标、Android NDK r27d、JDK 21、Android SDK 37.1 和 build-tools 36.0.0。Android 采用 Gradle 9.9.1、AGP 9.5.1、Kotlin 2.4.21 和 Compose。Windows 编译需要 .NET 8 或兼容 SDK、Windows Desktop Runtime 和 .NET Framework 4.x 的 csc。Android 的开发签名由 Gradle 本地生成，换电脑构建时新签名不能覆盖已安装的旧签名。
+
+在源码根目录构建。先准备目标平台所需编译器。Mac 脚本默认查找 `.build/toolchain/mingw/bin` 和 `.build/toolchain/android-ndk-r27d`。已有 MinGW 可放入 PATH，NDK 可用 `ANDROID_NDK_HOME` 指定。首次构建需联网获取 Cargo 和 Gradle 依赖。
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-pc-windows-gnullvm aarch64-linux-android
+cargo test --locked
+bash scripts/test-input-mac.sh
+bash scripts/test-clipboard-mac.sh
+python3 tests/update_mac.py
+cargo clippy --locked --all-targets -- -D warnings
+bash scripts/build-mac.sh --test-only
+python3 tests/agent_mcp.py --selectors
+python3 tests/agent_mcp.py
+python3 tests/agent_codex.py
+bash -c 'source scripts/env.sh && cargo build --release --locked --lib --target x86_64-pc-windows-gnullvm --target aarch64-linux-android'
+cp target/x86_64-pc-windows-gnullvm/release/screenweave.dll Windows/
+mkdir -p Android/app/src/main/jniLibs/arm64-v8a
+cp target/aarch64-linux-android/release/libscreenweave.so Android/app/src/main/jniLibs/arm64-v8a/
+(cd Android && ./gradlew :app:assembleRelease)
+```
+
+把 Windows 目录和脚本按原相对路径放到 Windows 构建机，在 PowerShell 中运行 `./scripts/build-Windows.ps1`。安卓也可在 Windows 端运行 `./scripts/build-Android.ps1`。若有自己的 SSH 构建机，可选用 `SW_WINDOWS_HOST=<别名> scripts/remote-build.sh Windows` 和相应的 Android 命令。它们只上传相应的项目和原生库，在构建用户的临时目录打包。源码不含开发者的 SDK、证书、设备身份和 SSH 配置。
+
+`scripts/generate_keys.py` 统一生成三套 HID 常量，`scripts/icon.sh` 在 Mac 上生成各端图标。应用入口分别为 `macOS/main.swift`、`Windows/Program.cs` 和 Android 的 `MainActivity.kt`。调试时先看测试说明，勿在同一物理设备同时启动两套全局键鼠捕获。
+
+
+## 校验与打包
+
+在只含 `scripts/release-files.txt` 所列文件的干净副本中构建。发布用的原生库先加载 `scripts/env.sh`，再用空的 Cargo 输出目录编译。使用 Bash 时可运行 `source scripts/env.sh` 和 `export CARGO_TARGET_DIR="$(mktemp -d)"`，复制原生库时将前文的 `target/` 换成 `"$CARGO_TARGET_DIR"/`。构建过的依赖可能含有本机目录，不能靠设置新的映射参数清除旧缓存。
+
+核对 Windows 安装版与便携版的版本、应用签名状态，以及 Android 的包名、版本、签名和对齐情况。将已核对的 `ScreenWeave-Setup.exe`、`ScreenWeave-Windows-x64.zip` 和 `ScreenWeave-Android-arm64.apk` 放入副本下空的 `dist/`。0.3.5 预览只随附 macOS 源码，运行以下命令。
+
+```sh
+python3 scripts/check-public.py
+python3 tests/package_preview.py
+python3 scripts/package.py --mac-source-only
+(cd dist && shasum -a 256 -c SHA256SUMS.txt)
+```
+
+完整的三端发行包使用 `python3 scripts/package.py`，还需要已签名的 `ScreenWeave-macOS-arm64.zip` 并通过更新身份检查。预览模式拒绝混入 Mac 应用。打包脚本只接收已审查的源码文件，核验预览图、平台包结构、编译路径和安装器内含的便携包。外层校验表用于单独下载的附件，解压完整包后用其中的同名校验表核对包内文件。
+
+## macOS 更新身份
+
+本机测试使用 `bash scripts/build-mac.sh --test-only`，只写入 `.build/mac-test`，不生成更新包。发布时使用钥匙串中稳定的代码签名身份设置 `MAC_SIGN_ID`，运行 `bash scripts/build-mac.sh`。构建和打包更新时，设置 `MAC_PREVIOUS_APP` 指向上一次可信签名的应用，脚本会双向校验指定要求。第一次从临时签名迁移属于重新建立应用身份，不能宣称继承原授权。不要把构建输出目录设成正在使用的安装目录。
+
+系统可能因权限变化、用户撤权或管理策略要求再次确认。参见 [Apple TN3127](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)。
+
+
+### 本机固定安装
+
+个人 Mac 可把专用代码签名证书的 40 位指纹单独写入 `~/Library/Application Support/ScreenWeave/Signing/identity.sha1`。只写证书指纹，私钥留在登录钥匙串。运行 `bash scripts/build-mac.sh --local` 后，同签名原位更新使用 `python3 scripts/install-mac-local.py --activate`。首次安装可在没有运行实例时省略 `--activate`。本机构建只写入 `.build/local-signed`，不会生成对外发布包。
+
+空闲更新先用 LaunchServices 在独立候选进程中运行 `--permissions-status --update-preflight`。它检查输入权限，并以禁止交互的方式只读现有配对身份。只返回是否可用及失败状态码。无权限、钥匙串需要确认、旧包缺少预检结果或超时都会保留原会话。启动时再做一次无交互读取，失败时等候新进程退出后还原旧包。普通的 `--permissions-status` 不访问钥匙串。登录钥匙串兼容分支只在这次读取期间关闭进程的交互，退出读取时恢复。参见 [Apple 的 Mac 钥匙串说明](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains) 和 [LAContext](https://developer.apple.com/documentation/localauthentication/lacontext/interactionnotallowed)。
+
+安装器核对原证书、应用标识和双向签名要求，留存旧包后再更新 `~/Applications/屏间.app`。只有首次从临时签名迁移才使用 `--migrate-adhoc`。签名身份变更后，系统可能要求重新确认辅助功能或钥匙串。仅作为来源捕获输入时才请求输入监控。不要把证书、钥匙串、设备配置或本机签名包放进公共仓库。
+
+验证权限要从正在运行的应用和相同安装路径的新进程分别检查。接收端同时需要 `AXIsProcessTrusted()` 和 `CGPreflightPostEventAccess()`。设置页的开关不能证明进程已获授权。若系统仍按旧版本的代码哈希拒绝请求，先核对应用的指定要求和旧包的签名。重置会清除已有授权，须经用户确认并限定到该应用和对应服务。安装器不会自动重置权限。参见 [Apple 的权限重置说明](https://developer.apple.com/documentation/xcode/resetting-access-to-protected-resources-in-macos)。
+
+
+## 文件中转验证
+
+Windows 安装版和受管试用版在当前用户的 [SendTo 目录](https://learn.microsoft.com/en-us/windows/win32/shell/knownfolderid#folderid_sendto) 维护设备快捷方式。仅在目标列表变化时后台合并更新。可用设备带有一次连接范围内的 `--send-to` 标识，无设备时保留通用的 `--send-files` 入口。卸载只清理匹配程序和参数的快捷方式。命名管道校验当前用户、会话和程序路径。构建时 `ExplorerProbe` 在临时目录用 Windows Shell 投递两份 PDF 和一个目录，并验证离线移除、安装及同名保护。
+
+macOS 通过 [Finder Sync](https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/Finder.html) 提供设备项。构建脚本从签名读取 Apple Team ID，用团队前缀配置[共享容器](https://developer.apple.com/documentation/xcode/accessing-app-group-containers)，并签名扩展和主程序。扩展只在个人目录和挂载卷内响应右键，不扫描目录或显示文件徽标。通过本机套接字检查同一用户和对方签名，先查询候选，点击后才提交选择。查询超时则不显示过期设备。无团队标识的个人签名构建保留 [AppKit 服务](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/SysServices/Articles/providing.html)。`--test-only` 只验证扩展构建、签名结构和隔离逻辑。
+
+服务回调使用非模态 AppKit 面板。按 Esc、点外部或等待一分钟会关闭面板。等待选择时主队列仍可处理跨屏输入。测试主程序有单独的包标识，不注册系统服务，误启动不会读取个人身份或启用键鼠。签名构建的自检在包外运行，防止临时构建抢占访达服务。
+
+自动接收参考 [LocalSend 的快速保存与收藏设备判断](https://github.com/localsend/localsend/blob/c9c3e3fc01fbf96a835838b067a30f51787344bc/app/lib/provider/network/server/controller/receive_controller.dart#L132-L160)。本机偏好 `auto_accept_files` 默认为关闭，只在收到新的文件中转请求时读取。配对身份、会话和亮屏解锁条件通过后，复用手动接收的读写流程。桌面在后台检查接收位置，Android 通过原有文档接口使用已选目录。接收准备与本机生成的单次标识绑定。取消、断线、关闭开关或请求替换后，延迟回调不能启动新任务。
+
+两套入口共用可确认接收的设备列表。选择标识随会话和布局变化。核心在扫描文件前和提交请求前都检查目标。桌面文件选择器、应用内拖放和右键共用后台队列，每次只整理一批，最多保留四个准备任务。发送预读队列最多缓存一个 128 KiB 分块，接收队列最多缓存两个 64 KiB 分块，另有最多 128 KiB 写缓冲。这些上限不包含网络协议、运行时和系统缓存。按任务合并进度事件，跳过已完成的任务。
+
+在 Mac 上运行 `bash scripts/test-input-mac.sh` 验证菜单、受限本地通信、连续提交、接收确认和进度刷新。运行 `python3 tests/transfer_cost.py target/aarch64-apple-darwin/release/libscreenweave.dylib`，指定 `--baseline 另一份动态库路径` 可比较兼容同一菜单接口的两次构建。默认每种负载每版五轮，两个临时进程在本机回环传输，分别记录进程 CPU 秒数、峰值常驻内存、总用时和接收端完整状态读取次数。文件生成和额外的内容核对均在计时区间外。系统菜单的真实位置与启动行为仍需在安装后检查。
+
+两端通过已认证的设备信息声明接收确认和文件夹能力。请求绑定目标、会话和编号。老桌面仍能收发普通文件，未声明文件夹能力时不发送目录。接收策略仅由本机决定。文件粘贴和旧式直传都不能改变这项策略。按住任一鼠标键移动不触发跨设备交接，旧版的拖动消息只做兼容解析。
+
+文件清单和数据按 [LocalSend 的文件模型与分块读取](https://github.com/localsend/localsend/blob/c9c3e3fc01fbf96a835838b067a30f51787344bc/packages/core/src/model/transfer.rs) 组织。双方继续使用已配对的 QUIC 连接和低优先级文件流。先发送顶层名称、数量、总大小，确认后发送各项相对路径和数据。接收端根据 [LocalSend 的写盘逻辑](https://github.com/localsend/localsend/blob/c9c3e3fc01fbf96a835838b067a30f51787344bc/packages/core/src/http/server/common/save.rs) 使用有界队列、长度检查和缓冲写入，每个文件单遍计算 SHA-256。目录项显式保留空目录。屏间在目标位置创建未完成项，校验后移入最终名称，重名不覆盖。
+
+桌面使用 walkdir 枚举、tempfile 管理接收中的临时目录。Android 改编 [FastDocumentFile](https://github.com/localsend/localsend/blob/c9c3e3fc01fbf96a835838b067a30f51787344bc/app/android/app/src/main/kotlin/org/localsend/localsend_app/FastDocumentFile.kt) 和 [LocalSend 的系统文件描述符交接](https://github.com/localsend/localsend/blob/c9c3e3fc01fbf96a835838b067a30f51787344bc/app/android/app/src/main/kotlin/org/localsend/localsend_app/MainActivity.kt#L199-L281)。清单只持有本机 URI 映射。确认后按需打开描述符，接收时直接写入获准目录。剪贴板图片的 PNG 格式转换独立于文件传输。
+
+- 运行 `cargo test --locked --lib transfer` 和 `cargo test --locked --test mesh -- file_ folder_ held_buttons`。检查清单、相对路径、长度、取消、同名处理和按键释放。
+- 设置测试主机 `SW_WINDOWS_HOST` 和独立目录 `SW_REMOTE_DIR`，构建两端原生库后运行 `python3 tests/mac_windows.py --inbox-load`。两个方向各传 256 MiB 并模拟 100 次穿屏确认，另校验 140 个文件的目录、重复选择、空目录和修改时间。测试不安装全局监听，不使用真实桌面剪贴板。
+- 运行 `python3 tests/android_files.py` 需要名为 SWFilesQA 的空白 Android 36 模拟器，1440 × 900、200 dpi、英文系统，安装同版 APK 后停在欢迎页。设置 `SW_AVD`、`SW_ADB` 和 `SW_TEST_LIB` 指向该模拟器、adb 和隔离的 Mac 原生库。测试只使用模拟器的 Documents 测试目录，不申请无障碍权限。
+
+## 助手与恢复测试
+
+- `python3 tests/agent_mcp.py --selectors` 只需要 Python 标准库。它验证按名操作、多屏、同名离线、身份替换及工具定义大小。完整的 `tests/agent_mcp.py` 在 Mac 上使用已构建的发布库和 uv，直接读取本机操作 `mcp_config` 的导出结果，验证通用、VS Code 和单服务格式、两台隔离设备间的实际协议及增量返回。此操作不向 MCP 客户端或局域网开放。
+- 可选运行 `python3 tests/agent_mcp.py --claude`。预先安装 Claude Code 并用锁定的适配器准备 uv 缓存。测试使用临时 HOME、Claude 配置目录与本地项目，经 [Claude Code 的 add-json 和 get](https://code.claude.com/docs/en/mcp) 验证连接，不调用模型。通用 MCP 测试不依赖 Claude Code 或 Codex。
+- 不同助手会分别启动适配器。复用 [filelock](https://py-filelock.readthedocs.io/) 协调同一桌面的前台请求，范围从准备投递到读完回复。查询最多等 1.5 秒，真正发送前重新核对会话。点击遇忙直接拒绝，禁止排队补点。列屏无需等候。锁文件不存放查询、按钮或票据。
+- 安装 Codex CLI 和 uv，先用锁定脚本填充 uv 缓存，再运行 `python3 tests/agent_codex.py`。它用临时 HOME 与 CODEX_HOME 检查一键接入、重复操作和保留停用。由 Codex 自己的 app-server 加载工具并调用隔离端，不发起模型对话。
+- Windows 构建的 `--self-test` 包括独立输入线程、连续监听中断、丢失本地松开和真实按住保护。跨平台检查另用 `tests/mac_windows.py` 和 `tests/three_systems.py --bench`。仅使用隔离身份和测试窗口。
+- 在 Mac、隔离 Windows 测试进程和专用 AVD 上运行 `python3 tests/three_systems.py --bench --wake-recovery`。仅暂停并恢复该模拟器，用独立 Bonjour 浏览器观察碰边通知并验证恢复后的点亮和本机焦点。该用例中的恢复由测试器触发，不能代替三星长时间冻结后的实机验证。
+- `python3 tests/soak.py` 默认运行 8 小时并按 30 秒间隔采样，使用三台本地隔离节点和四块模拟屏幕。可设置 `SW_SOAK_SECONDS=240` 快速回归。用不同的 `SW_SOAK_NAME` 区分记录。
+
+### Android 助手与手势
+
+每项测试前将专用模拟器准备到未配对、无障碍已开启的「添加设备」页面，设置 `SW_AVD`。使用适配器锁定的 SDK 环境执行 `python3 tests/android_agent.py --codex`。它先让临时 Codex 的首个工具请求直接点击，再用独立 SDK 客户端切换另一页，最后验证受保护窗口拒绝。每次都检查 AOSP 时钟真实页签的选中变化。去掉 `--codex` 可单独测 SDK 路径。
+
+执行 `python3 tests/android_gestures.py` 验证触控。可选的 `--native-recovery` 和 `--native-sleep` 需要在专用模拟器上预先启动 Shizuku，会批准模拟器测试应用。前者停止测试鼠标子进程并检查触控拖动和恢复后的原生滚轮。后者验证三次息亮屏、解锁后实际点击和滚动、暂停与退出释放服务。不要在个人设备上运行这些操作。
+
+### Android 升级回归
+
+专用 1440 × 900 模拟器安装同签名的 0.3.2 构建 5，启用测试无障碍服务并停在添加设备对话框。指定 `SW_AVD` 后运行 `python3 tests/android_upgrade.py /path/to/candidate.apk`。先验证旧连接确实断开、新版从启动器恢复且旧设备没有新增授权。再分别在后台与息屏时覆盖安装，检查新进程、新连接、前台不变、亮屏后能实际接管，以及主动退出后仍不自启。脚本拒绝实体设备。

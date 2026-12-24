@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.screenweave.mac</string>
+<key>CFBundleName</key><string>屏间</string>
+<key>CFBundleDisplayName</key><string>屏间</string>
+<key>CFBundleExecutable</key><string>ScreenWeave</string>
+<key>CFBundleShortVersionString</key><string>0.3.5</string>
+<key>CFBundleVersion</key><string>24</string>
+<key>ScreenWeaveIdleUpdate</key><true/>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSBonjourServices</key><array><string>_swdesk._udp</string></array>
+<key>NSLocalNetworkUsageDescription</key><string>搜索和连接同一局域网内由你确认的设备，用于键鼠、剪贴板和文件共享。</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>仅在你选择蓝牙直连后，与已配对的另一台设备传送屏间的加密连接，无需加入同一 Wi-Fi。</string>
+<key>NSAppleEventsUsageDescription</key><string>仅在粘贴待接收文件时，向访达查询你选择的文件夹。</string>
+<key>NSInputMonitoringUsageDescription</key><string>在你开启共享时判断鼠标是否跨越屏幕边缘，并按设置发送键鼠操作。</string>
+<key>NSServices</key>
+<array><dict>
+  <key>NSMenuItem</key><dict><key>default</key><string>通过屏间发送…</string></dict>
+  <key>NSMessage</key><string>sendWithScreenWeave</string>
+  <key>NSPortName</key><string>屏间</string>
+  <key>NSSendFileTypes</key><array><string>public.item</string></array>
+  <key>NSRequiredContext</key><dict><key>NSApplicationIdentifier</key><string>com.apple.finder</string></dict>
+</dict></array>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+</dict></plist>

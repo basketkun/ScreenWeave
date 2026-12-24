@@ -1,0 +1,20 @@
+name: Core checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup component add rustfmt clippy
+      - run: python3 scripts/check-public.py
+      - run: python3 tests/package_preview.py
+      - run: python3 tests/update_mac.py
+      - run: python3 tests/agent_mcp.py --selectors
+      - run: cargo fmt --all -- --check
+      - run: cargo test --locked
+      - run: cargo clippy --all-targets --locked -- -D warnings

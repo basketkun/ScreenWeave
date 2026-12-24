@@ -1,0 +1,27 @@
+name: 问题反馈
+description: 连接、跨屏、键鼠、传输或 Agent 出现异常
+title: "[问题] "
+body:
+  - type: markdown
+    attributes:
+      value: 请勿提交地址、真实设备名、配对码、完整日志或未脱敏的截图。安全问题请查看 SECURITY.md。
+  - type: input
+    id: environment
+    attributes:
+      label: 平台与版本
+      placeholder: Windows x64 → Android ARM64，两端应用版本
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 最短复现步骤
+      description: 请用电脑 A、电脑 B、平板 C 代替真实设备名。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 预期表现与实际表现
+    validations:
+      required: true
