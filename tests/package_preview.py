@@ -119,6 +119,8 @@ with TemporaryDirectory() as folder:
     with ZipFile(bundle) as archive:
         assert all(n.startswith(prefix) for n in archive.namelist())
         check_docs(archive)
+        for license_path in ('LICENSE', 'core/src/transfer/localsend/LICENSE'):
+            assert archive.read(prefix + license_path) == (work/license_path).read_bytes(), license_path
         inner = {n[len(prefix):] for n in archive.namelist()} - {hashes}
         assert MAC not in inner and (outer - {bundle.name}) <= inner
         digests(archive.read(prefix + hashes), lambda n: archive.read(prefix + n), inner)
