@@ -52,7 +52,8 @@ CHANGELOG.md
 CONTRIBUTING.md
 Cargo.lock
 Cargo.toml
-README.en.md
+README_zh.md
+LICENSE
 README.md
 SECURITY.md
 Windows/Agent.cs

@@ -155,7 +155,7 @@ mac_step = ('本次预览提供 macOS 源码。解压 ScreenWeave-Source.zip 后
 """,encoding='utf-8')
 def checksum(path,name):return hashlib.sha256(path.read_bytes()).hexdigest()+'  '+name+'\n'
 deliver=[(d/n,n) for n in targets+[source,'快速开始.md']]
-inside=deliver+[(root/n,n) for n in ['README.md','README.en.md','CHANGELOG.md','SECURITY.md','CONTRIBUTING.md']]+[(p,str(p)) for p in paths if p.parts[0] in {'docs','agent'}]
+inside=deliver+[(root/n,n) for n in ['README.md','README_zh.md','LICENSE','CHANGELOG.md','SECURITY.md','CONTRIBUTING.md']]+[(p,str(p)) for p in paths if p.parts[0] in {'docs','agent'}]
 hashpath=d/'SHA256SUMS.txt'
 hashpath.write_text(''.join(checksum(p,n) for p,n in inside))
 make_zip(bundle,[(p,'ScreenWeave/'+n) for p,n in inside+[(hashpath,'SHA256SUMS.txt')]])

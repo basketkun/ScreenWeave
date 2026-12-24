@@ -1,64 +1,76 @@
-# 屏间 · ScreenWeave
+# ScreenWeave · 屏间
 
-**一套键鼠，跨越 Windows、Mac 和 Android。**
+**One mouse and keyboard across Windows, macOS and Android.**
 
-把屏幕按桌上的实际位置排好。鼠标移过边缘，键盘就跟着切换。设备在局域网内直接连接，无需注册账号。
+Arrange your screens the way they sit on your desk. Move the pointer across a shared edge and the keyboard follows. Devices connect directly over your local network. No account, no cloud.
 
-[快速上手](#快速上手) · [使用指南](docs/使用指南.md) · [从源码构建](docs/BUILD.md) · [更新记录](CHANGELOG.md) · [English](README.en.md)
+[中文](README_zh.md) · [Features](#features) · [Quick start](#quick-start) · [Build from source](docs/BUILD.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [License](LICENSE)
 
-![屏间的四屏布局示例。两块 Windows 屏幕分居 Mac 左右，Android 平板位于上方](docs/previews/desktop.png)
+![ScreenWeave screen layout: two Windows displays on either side of a Mac, with an Android tablet above](docs/previews/desktop.png)
 
-## 让屏幕排列跟着桌面走
+> **Status: 0.3.5 preview.** Windows and Android builds are unsigned / development-signed. The macOS app is distributed as source in this preview. Expect rough edges and please report issues.
 
-同一台 Windows 电脑的两块显示器可以分开放。像上图这样，从左屏向右移入 Mac，再向右回到 Windows 的另一块屏幕。向上移，就到了平板。
+## Features
 
-- **换工位**　每台提供键鼠的电脑可保存多套排列。切回这台电脑时，恢复它上次使用的方案。
-- **文件中转**　在文件管理器中选好文献或文件夹，右键点在线设备即可发出请求。Windows 安装版在「发送到」列出设备，Mac 支持访达扩展和「服务」菜单。接收方可逐次确认或开启自动接收。直传时保留原件、子目录和空文件夹。查看[收发说明](docs/使用指南.md#用屏间传文件)。
-- **点亮屏幕**　相邻设备保持连接时，移向 Mac 或 Android 可以请求亮屏。安全锁屏仍需本人验证。
-- **临时连接**　临时配对断开或满两小时自动解除。部分设备也支持蓝牙直连或本地热点，详见[连接方式](docs/使用指南.md#临时使用另一台设备)。
+- **Keyboard and mouse sharing across three platforms.** Control Windows, macOS and Android devices from one physical keyboard and mouse. The keyboard follows the pointer.
+- **Per-display layouts.** Each display is placed independently, even when two displays belong to the same computer. For example, a Mac can sit between the two monitors of one Windows PC. Save several layout profiles per input source and switch between them.
+- **Android without root.** Android uses the system's accessibility service and pointer capture, plus the Android 13 input connection for text entry. No root and no extra input method required.
+- **Clipboard sharing.** Text and images are shared by default after the first permanent pairing (can be turned off). Clipboard file sync requires separate authorization.
+- **Send files and folders.** Right-click files or a whole folder in File Explorer or Finder and send them to a paired device. The recipient confirms each transfer by default, or can enable automatic receiving. Subfolders and empty folders are preserved, originals stay on the sender, and name collisions are saved as copies.
+- **Encrypted local connections.** Devices pair with a one-time four-digit code and talk over QUIC with mutual TLS 1.3. Unpaired devices cannot send input.
+- **No router? No problem.** Use an Android local hotspot, or Bluetooth direct connection on supported devices. Temporary pairings expire on disconnect or after two hours.
+- **Wake on approach.** Moving toward a sleeping Mac or Android device can ask it to wake the screen. Secure lock screens still require you to unlock them yourself.
+- **Local MCP interface for AI assistants.** Ask a connected assistant to click a button on a paired device. It works on accessible control labels, not screenshots, and access can be revoked per device.
+- **Emergency stop.** Press **Ctrl + Alt + Esc** (Windows) or **Control + Option + Esc** (macOS) to take back control instantly.
 
-## 快速上手
+## Platform support
 
-当前版本为 **0.3.5 预览版**。Windows 和 Android 提供试用包，macOS 提供源码和构建说明。下载后可用同一版本的 `SHA256SUMS.txt` 核对文件。
-
-| 平台 | 安装包 | 准备工作 |
+| Platform | Requirement | Notes |
 | --- | --- | --- |
-| Windows x64 | `ScreenWeave-Setup.exe` 或 `ScreenWeave-Windows-x64.zip` | 安装 [.NET 8 桌面运行时](https://dotnet.microsoft.com/download/dotnet/8.0)。便携版完整解压后运行 `ScreenWeave.Desktop.exe` |
-| macOS 14+ · Apple Silicon | `ScreenWeave-Source.zip`，见[构建指南](docs/BUILD.md#macos-更新身份) | 接收键鼠需辅助功能，作为键鼠来源时再按提示允许输入监控 |
-| Android 9+ · ARM64 | `ScreenWeave-Android-arm64.apk` | 点“开始连接”，按需开启无障碍服务。文字输入需要 Android 13+ 以及兼容的输入框 |
+| Windows | Windows x64, [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) | Installer or portable ZIP. Not Authenticode-signed. |
+| macOS | macOS 14 or later, Apple Silicon | Source build in this preview. Accessibility permission to receive input; Input Monitoring when the Mac provides the keyboard and mouse. |
+| Android | Android 9 or later, ARM64 | Enable the ScreenWeave accessibility service. Text entry requires Android 13 or later and a compatible text field. |
 
-1. **配对**　两端接入同一个可信网络，打开“添加设备”。在一端选择另一端，输入对方显示的四位码。
-2. **排列**　在提供键鼠的电脑发起首次配对，进入“屏幕排列”，拖动屏幕让相邻的边贴齐。仅角点相接时无法穿屏。
-3. **移入**　完成系统授权后，从相接的边缘移入另一台设备。按 **Ctrl + Alt + Esc** 可立即收回控制，Mac 使用 **Control + Option + Esc**。
+## Quick start
 
-全新安装首次长期配对默认共享键鼠、文字和图片。临时连接不会套用这些默认值。升级保留原有选择。首次长期配对的 Windows 默认可在亮屏后操作 Android 锁屏鼠标，可在“设备与权限”关闭。开启接收键鼠时，新增长期配对默认允许 Agent 控制，临时配对不允许。Mac 锁屏输入和文件剪贴板需单独开启。文件中转默认逐次确认。在接收设备的 **文件传输 → 接收设置** 可打开 **自动接收文件**。按住鼠标时，光标留在当前设备。
+1. **Install** ScreenWeave on each device (see [build guide](docs/BUILD.md) for macOS).
+2. **Pair.** Connect the devices to the same trusted network and open **Add Device** on both. On the computer with your keyboard and mouse, select the other device and enter the four-digit code it shows.
+3. **Arrange.** Open the screen layout and drag the screens so that neighbouring edges touch. Corners that only touch at a point cannot be crossed.
+4. **Move.** After granting the system permissions, move the pointer across a touching edge to switch devices.
 
-## 在 AI 助手里说一句话
+## Limitations
 
-在已接入的助手里说 **“帮我点安卓上的‘下一页’”**，或 **“看看 Windows 现在有哪些能点的按钮”**。设备和按钮都能唯一确定时，助手可以直接操作前台窗口。重名时先确认，离线时不会改投另一台设备。
+- ScreenWeave shares input, not video. You need to be able to see the target screen.
+- Local network only (private, link-local and loopback IPv4). No internet relay.
+- Power saving on some Android devices can freeze the app or network; pressing the power button may be needed.
+- Protected system screens and some apps may reject injected input.
+- File transfers work between ScreenWeave devices only; they are not compatible with standalone LocalSend clients.
 
-![新版桌面端的 Agent 页，展示接入状态、示例和逐台授权](docs/previews/agent.png)
+## Project layout
 
-新装桌面端默认开启本机 Agent 接口。首次在 Mac 或 Windows 打开 **Agent → 复制 MCP 配置**，将 `screenweave` 加到支持本机 stdio 的助手。**其他格式** 提供 VS Code 配置和单个服务条目。Codex 有独立的快捷入口，已接入的助手无需重复设置。
-
-目标端的 **允许操作本机** 可逐台撤权。也可以展开 **在屏间里查找和点击按钮**，无需外部助手。屏间只查询可访问控件，不传整屏画面。外部助手可能将查询和返回内容交给模型服务。[接入说明与权限范围](docs/使用指南.md#接入已有-agent)
-
-## 使用边界
-
-- 屏间共享键鼠，不传输视频画面。需要能直接看到目标屏幕。
-- 安卓息屏断连时，支持的 Windows 可通过现有局域网请求重连。系统持续冻结应用或网络不可用时请按电源键。关机、整机深度睡眠、系统安全桌面和某些应用会限制操作。
-- 本次预览未附 macOS 应用。旧版临时签名应用无法保证保留升级权限。Windows 包未做 Authenticode 签名。Android 使用开发证书，覆盖安装需签名一致。
-- 本机地址、设备名和配对信息不应出现在公开反馈中。详见[隐私与安全](SECURITY.md)。
-
-## 开发与反馈
-
-| 目录 | 内容 |
+| Directory | Contents |
 | --- | --- |
-| `core/` | Rust 共享核心，负责配对、屏幕布局、输入路由和传输 |
-| `Windows/` · `macOS/` · `Android/` | 各平台应用与系统输入接口 |
-| `agent/` | 多种助手共用的本机 MCP 适配器与依赖锁文件 |
-| `tests/` · `scripts/` | 跨平台测试、构建与打包脚本 |
+| `core/` | Shared Rust core: pairing, screen geometry, input routing, clipboard and file transfer |
+| `Windows/` · `macOS/` · `Android/` | Platform apps (C#/.NET, Swift/AppKit, Kotlin) |
+| `agent/` | Local MCP adapter for AI assistants |
+| `tests/` · `scripts/` | Cross-platform tests, build and packaging scripts |
 
-[交互设计与验收](docs/交互设计.md) · [验证范围](docs/QA.md) · [反馈与贡献](CONTRIBUTING.md) · [第三方组件](docs/NOTICES.md) · [第三方许可文本](docs/THIRD-PARTY-LICENSES.txt)
+## Acknowledgements
 
-本项目尚未指定开源许可证。第三方组件沿用各自的许可证。
+ScreenWeave builds on ideas and code from the open-source community:
+
+- **[LocalSend](https://github.com/localsend/localsend)** (Apache-2.0): the file models, chunked streaming I/O and cross-platform filename rules in `core/src/transfer/localsend/` are reused and adapted from LocalSend, and parts of the Android file access code are adapted from LocalSend for Android. The LocalSend license is included in [`core/src/transfer/localsend/LICENSE`](core/src/transfer/localsend/LICENSE). ScreenWeave uses its own paired connections and is not interoperable with LocalSend clients.
+- **[Input Leap](https://github.com/input-leap/input-leap)** (GPL-2.0): reference for macOS keyboard/mouse switching, cursor visibility and event handling, key-release ordering, Windows input-hook recovery, and edge-switch options such as edge delay and hot corners.
+- **[Deskflow](https://github.com/deskflow/deskflow)**: reference for screen-switch checks while mouse buttons are held, macOS permission handling and macOS event numbering.
+- **[Synergy](https://symless.com/synergy)**: reference for cursor-lock behaviour.
+- **[Lan Mouse](https://github.com/feschber/lan-mouse)**, **[TwinDesk](https://github.com/InukaAsith/TwinDesk)**, **[KDE Connect](https://github.com/KDE/kdeconnect-android)**, **Mouser**, **Solaar** and **logiops**: references for edge handling, multi-display topology, background services and Logitech mouse input.
+
+See [docs/BUILD.md](docs/BUILD.md) for the detailed list of references and [docs/NOTICES.md](docs/NOTICES.md) for third-party components and licenses.
+
+## Contributing
+
+Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). Please do not post real device names, user names, IP addresses or pairing details in public issues. Report security issues as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+ScreenWeave is licensed under the [Apache License 2.0](LICENSE). Third-party components keep their own licenses; see [docs/NOTICES.md](docs/NOTICES.md) and [docs/THIRD-PARTY-LICENSES.txt](docs/THIRD-PARTY-LICENSES.txt).
