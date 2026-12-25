@@ -223,6 +223,9 @@ private fun filePeers(v:J)=v.rows("devices").filter{it.str("file_send").isNotBla
 
 @Composable internal fun PermissionsPage(a:MainActivity,v:J){
     var forget by remember{mutableStateOf("")}
+    Line(if(Updates.prompt)"有新版本" else "软件更新","屏间 "+BuildConfig.VERSION_NAME+" · 构建 "+BuildConfig.VERSION_CODE){
+        TextButton(onClick={Updates.show(a)}){Text(if(Updates.prompt)"查看更新" else "检查更新")}
+    }
     Heading("本机权限")
     Panel{
         Line("无障碍服务",if(Hub.access)"已开启 · 用于跨屏输入与光标显示" else "用于接收键鼠和尝试自动穿屏。仅管理屏幕可保持关闭。"){

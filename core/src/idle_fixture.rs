@@ -24,6 +24,7 @@ fn desk(base: &Path, name: &str, displays: usize) -> Result<Engine> {
         addr: "127.0.0.1:0".into(),
         discover: Some(false),
         receiver_ready: None,
+        television: false,
         file_inbox: name == "Windows" || name == "macOS",
         identity: Identity::new()?.encode(),
         name: name.into(),

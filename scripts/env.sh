@@ -21,6 +21,10 @@ export CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang
 export AR_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-ar
 export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$SW_ROOT/.build/toolchain/android-ndk-r27d}"
 NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/darwin-x86_64/bin"
-export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android28-clang"
+export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
 export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+
+export CC_armv7_linux_androideabi="$NDK_BIN/armv7a-linux-androideabi24-clang"
+export AR_armv7_linux_androideabi="$NDK_BIN/llvm-ar"
+export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$CC_armv7_linux_androideabi"

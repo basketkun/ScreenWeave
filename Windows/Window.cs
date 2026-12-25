@@ -42,6 +42,8 @@ sealed partial class DeskWindow : Window {
         Deactivated+=(_,_)=>{if(app.Input?.Profiles is {} p)p.Probe=false;};
         Activated+=(_,_)=>{if(page==4)RefreshState();};
         RefreshState();
+        Loaded+=(_,_)=>StartUpdates();
+        Closed+=(_,_)=>updateLife.Cancel();
     }
     public void Status(string s){notice.Text=s;timer.Stop();timer.Start();}
     readonly Dictionary<string,ProgressBar> transferBars=new();
@@ -65,6 +67,7 @@ sealed partial class DeskWindow : Window {
         notice.Margin=new(2,5,0,1);notice.MinHeight=21;DockPanel.SetDock(notice,Dock.Bottom);pane.Children.Add(notice);
         if(scroll.Parent is Panel old)old.Children.Remove(scroll);
         var stack=Stack();
+        UpdateBanner(stack);
         if(!app.State.B("leader_alive"))stack.Children.Add(Card(Row("主设备离线","全部共享已暂停。可在其他设备上手动指定同一台新主设备。",UI.Button("本机接任",()=>app.Command(new{op="lead",id=app.Me})),"\uE769","#E68721")));
         string request=app.State.S("request");
         if(request!=""&&app.Leader){
@@ -484,6 +487,7 @@ sealed partial class DeskWindow : Window {
         stack.Children.Add(Hint("锁屏或暂停共享后停止。敏感操作由你完成。"));
     }
     void PrivacyView(StackPanel stack){
+        ShowSoftware(stack);
         stack.Children.Add(Heading("本机权限"));
         stack.Children.Add(Card(Row("允许已配对设备控制本机","关闭后拒绝远程键鼠输入，仍可管理屏幕布局。",Pref("control","允许其他已配对设备控制本机"),"\uE72E","#E39223")));
         stack.Children.Add(Split(Heading("受信任的设备"),UI.Button("添加设备",app.Pair)));

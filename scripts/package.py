@@ -18,7 +18,8 @@ mac='ScreenWeave-macOS-arm64.zip'
 setup='ScreenWeave-Setup.exe'
 windows='ScreenWeave-Windows-x64.zip'
 android='ScreenWeave-Android-arm64.apk'
-targets=[setup,windows,android]
+tv='ScreenWeave-Android-TV.apk'
+targets=[setup,windows,android,tv]
 if not args.mac_source_only:
     targets.insert(0,mac)
 elif (d/mac).exists() or (d/'屏间.app').exists():
@@ -76,8 +77,8 @@ for name in (n for n in targets if n!=setup):
             validate_member(member)
             if member.lower().endswith(('.dll','.exe','.so','.dex','/macos/screenweave')):
                 check_build_paths(zipped.read(member),name+'/'+member)
-        if name in (mac,windows,android):
-            notice={mac:'屏间.app/Contents/Resources/',windows:'',android:'assets/'}[name]+'THIRD-PARTY-LICENSES.txt'
+        if name in (mac,windows,android,tv):
+            notice={mac:'屏间.app/Contents/Resources/',windows:'',android:'assets/',tv:'assets/'}[name]+'THIRD-PARTY-LICENSES.txt'
             if notice not in members or zipped.read(notice)!=(root/'docs/THIRD-PARTY-LICENSES.txt').read_bytes():
                 raise ValueError('Missing or stale third-party notices in '+name)
         if name==mac:
@@ -110,8 +111,18 @@ for name in (n for n in targets if n!=setup):
             if not all(phrase in notices for phrase in (f'Microsoft.WindowsDesktop.App {desktop} / win-x64',
                          f'Microsoft.NETCore.App {desktop} / win-x64','MIT License','.NET Runtime uses third-party')):
                 raise ValueError('Missing or stale .NET license notices')
-        if name==android and not {'AndroidManifest.xml','classes.dex','lib/arm64-v8a/libscreenweave.so'}.issubset(members):
-            raise ValueError('Missing Android app or engine')
+        if name in (android,tv):
+            expected={'arm64-v8a':(2,183)}
+            if name==tv:expected['armeabi-v7a']=(1,40)
+            engines={'lib/'+abi+'/libscreenweave.so' for abi in expected}
+            if not {'AndroidManifest.xml','classes.dex'}.issubset(members) or {
+                    f for f in members if f.endswith('/libscreenweave.so')} != engines:
+                raise ValueError('Unexpected Android engines in '+name)
+            for abi,(bits,machine) in expected.items():
+                with zipped.open('lib/'+abi+'/libscreenweave.so') as lib:
+                    header=lib.read(20)
+                if not header.startswith(b'\x7fELF'+bytes((bits,1))) or int.from_bytes(header[18:20],'little')!=machine:
+                    raise ValueError('Wrong engine architecture in '+name+' '+abi)
 if (d/windows).read_bytes() not in (d/setup).read_bytes():
     raise ValueError('Installer differs from portable build')
 
@@ -137,7 +148,8 @@ mac_step = ('本次预览提供 macOS 源码。解压 ScreenWeave-Source.zip 后
 ## 选好要安装的文件
 
 - **Windows x64**　安装包和便携包均自带 .NET，无需单独下载安装。推荐直接运行 ScreenWeave-Setup.exe。使用便携版时，将 ZIP 完整解压到新目录，再打开 ScreenWeave.Desktop.exe。
-- **Android 9+ · ARM64**　安装 ScreenWeave-Android-arm64.apk。打开屏间，按提示开启无障碍服务。让鼠标移到安卓，点选普通文本框后直接打字。更新时若系统提示签名冲突，请保留原应用与配对信息。
+- **Android 9+ · ARM64**　安装 ScreenWeave-Android-arm64.apk。首次打开点「去开启无障碍」，在系统里开启「屏间 · 共享键鼠」，返回后开始配对。让鼠标移到安卓，点选普通文本框后直接打字。更新时若系统提示签名冲突，请保留原应用与配对信息。
+- **Android TV 7+ · 32 位和 64 位 ARM**　安装 ScreenWeave-Android-TV.apk。用遥控器按确定开启无障碍，返回电视上的屏间，在电脑输入电视显示的四位码。
 - **Apple Silicon Mac · macOS 14+**　{mac_step}
 
 安装前核对下载来源和 SHA256SUMS.txt。Windows 包未做 Authenticode 签名，安卓使用开发证书。用 PowerShell 运行 `Get-FileHash .\\ScreenWeave-Setup.exe -Algorithm SHA256` 可查看安装包摘要。下载其他文件时换成对应文件名。

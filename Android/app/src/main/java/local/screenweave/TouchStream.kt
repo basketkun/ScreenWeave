@@ -24,8 +24,10 @@ internal class TouchStream(
         var targetX=x; var targetY=y
         var endX=x; var endY=y
         var stroke:GestureDescription.StrokeDescription?=null
+        val started=SystemClock.uptimeMillis()
         var up=false
         var finish=false
+        var longPress=false
     }
     private val queued=ArrayDeque<Contact>()
     private var current:Contact?=null
@@ -53,7 +55,10 @@ internal class TouchStream(
         pump()
         if(secondary) {
             // The accessibility fallback represents a right click by a long press.
-            handler.postDelayed({
+            if(Build.VERSION.SDK_INT<26){
+                c.longPress=true
+                up(x,y)
+            }else handler.postDelayed({
                 if(finger===c)up(x,y)
             },ViewConfiguration.getLongPressTimeout()+85L)
         }
@@ -98,6 +103,7 @@ internal class TouchStream(
         finger=null;queued.clear();current=null;busy=false
     }
     fun reset(){
+        if(Build.VERSION.SDK_INT<26){discard();return}
         clearWheel()
         finger=null;queued.clear()
         current?.let{it.targetX=it.endX;it.targetY=it.endY;it.up=true}
@@ -121,7 +127,7 @@ internal class TouchStream(
             if(c===wheel){
                 val dist=max(abs(scrollX),abs(scrollY))
                 if(dist>=0.5f){
-                    val length=min(dist,max(30f*density,min(110f*density,dist*.62f)))
+                    val length=if(Build.VERSION.SDK_INT<26)dist else min(dist,max(30f*density,min(110f*density,dist*.62f)))
                     val scale=length/dist
                     x=(x+scrollX*scale).coerceIn(1f,width)
                     y=(y+scrollY*scale).coerceIn(1f,height)
@@ -135,6 +141,10 @@ internal class TouchStream(
             if(previous==null && max(abs(x-c.x),abs(y-c.y))<=slop){
                 finish(c);pump();return
             }
+        } else if(Build.VERSION.SDK_INT<26){
+            // Android 7 has no continuing strokes. A completed button gesture
+            // is sent once on release. Losing the session discards it instead.
+            if(!c.up)return
         } else if(previous==null){
             // Even a rapid queued down/up must land at the original down point.
             x=c.x;y=c.y;end=false
@@ -148,8 +158,18 @@ internal class TouchStream(
         val path=Path().apply{moveTo(c.endX,c.endY);if(moving)lineTo(x,y)}
         val ms=when{c.wheel&&moving->23L;c.wheel->12L;moving->8L;else->1L}
         val ok=runCatching{
-            val stroke=previous?.continueStroke(path,0,ms,!end)
-                ?: GestureDescription.StrokeDescription(path,0,ms,!end)
+            val stroke=if(Build.VERSION.SDK_INT>=26){
+                previous?.continueStroke(path,0,ms,!end)
+                    ?:GestureDescription.StrokeDescription(path,0,ms,!end)
+            }else{
+                end=true
+                val duration=when{
+                    c.wheel->85L
+                    c.longPress->ViewConfiguration.getLongPressTimeout()+85L
+                    else->(SystemClock.uptimeMillis()-c.started).coerceIn(40,900)
+                }
+                GestureDescription.StrokeDescription(path,0,duration)
+            }
             val builder=GestureDescription.Builder().addStroke(stroke)
             if(Build.VERSION.SDK_INT>=30)builder.setDisplayId(c.display)
             c.stroke=stroke;c.endX=x;c.endY=y;c.finish=end

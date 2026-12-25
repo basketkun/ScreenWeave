@@ -32,11 +32,14 @@ Android/app/src/main/java/local/screenweave/PointerService.kt
 Android/app/src/main/java/local/screenweave/SettingsViews.kt
 Android/app/src/main/java/local/screenweave/Topology.kt
 Android/app/src/main/java/local/screenweave/TouchStream.kt
+Android/app/src/main/java/local/screenweave/Updates.kt
 Android/app/src/main/java/local/screenweave/Views.kt
 Android/app/src/main/java/local/screenweave/WakeDiscovery.kt
 Android/app/src/main/java/local/screenweave/WakePanel.kt
+Android/app/src/main/java/local/screenweave/Welcome.kt
 Android/app/src/main/res/drawable-nodpi/ic_launcher.png
 Android/app/src/main/res/drawable/ic_status.xml
+Android/app/src/main/res/drawable/tv_banner.xml
 Android/app/src/main/res/values/strings.xml
 Android/app/src/main/res/xml/file_paths.xml
 Android/app/src/main/res/xml/input_accessibility.xml
@@ -83,6 +86,7 @@ Windows/Radio.cs
 Windows/ScreenWeave.Desktop.csproj
 Windows/ShellLinks.cs
 Windows/Shortcut.cs
+Windows/SoftwareUpdates.cs
 Windows/UI.cs
 Windows/Window.cs
 Windows/app.ico
@@ -111,6 +115,7 @@ core/src/profiles.rs
 core/src/security.rs
 core/src/state.rs
 core/src/transfer.rs
+core/src/updates.rs
 core/src/transfer/android.rs
 core/src/transfer/desktop.rs
 core/src/transfer/folder.rs
@@ -142,6 +147,7 @@ macOS/Info.plist
 macOS/Input.swift
 macOS/Keys.swift
 macOS/LinkViews.swift
+macOS/SoftwareUpdates.swift
 macOS/Store.swift
 macOS/Support.swift
 macOS/Window.swift
@@ -165,6 +171,7 @@ scripts/public-previews.swift
 scripts/release-files.txt
 scripts/remote-build.sh
 scripts/rust-paths.sh
+scripts/sign-preview.py
 scripts/test-clipboard-mac.sh
 scripts/test-idle-mac.sh
 scripts/test-idle-win.ps1
@@ -179,8 +186,10 @@ tests/android_agent.py
 tests/android_files.py
 tests/android_gestures.py
 tests/android_tablet.py
+tests/android_tv.py
 tests/android_upgrade.py
 tests/clipboard-mac/main.swift
+tests/android_welcome.py
 tests/emulator_mouse.py
 tests/idle-mac/main.swift
 tests/idle-win/ClipProbe.cs

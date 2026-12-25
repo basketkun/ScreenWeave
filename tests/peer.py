@@ -142,7 +142,7 @@ def dispatch(req):
     return call(**req)
 with tempfile.TemporaryDirectory(prefix='sw-test-') as tmp:
     root=P(tmp).resolve()
-    platform='Windows' if os.name=='nt' else 'macOS'
+    platform=os.environ.get("SW_PEER_OS",'Windows' if os.name=='nt' else 'macOS')
     t=call(op='identity')
     panels=[dict(id='A',name='Test Panel',x=0,y=0,w=640,h=480,primary=True)]
     if os.environ.get('SW_TWO_DISPLAYS'):

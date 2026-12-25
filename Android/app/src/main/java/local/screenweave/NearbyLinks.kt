@@ -46,6 +46,7 @@ internal object NearbyLinks {
     private var local:Socket?=null
     private var instance=""
 
+    @android.annotation.TargetApi(26)
     fun startHotspot(context:Context) {
         if(ap!=null||starting)return
         val wifi=context.applicationContext.getSystemService(WifiManager::class.java)?:return
@@ -82,7 +83,7 @@ internal object NearbyLinks {
     }
     fun stopHotspot(){
         ++apGeneration;starting=false;hotspot=""
-        runCatching{ap?.close()};ap=null
+        if(Build.VERSION.SDK_INT>=26)runCatching{ap?.close()};ap=null
         if(Hub.handle!=0L)Hub.action("network_changed")
     }
     private fun adapter(context:Context):BluetoothAdapter? {
@@ -179,7 +180,7 @@ internal object NearbyLinks {
     var section by remember{mutableStateOf(if(links.radio.isNotEmpty())"bt" else if(links.hotspot.isNotEmpty())"ap" else "")}
     var help by remember{mutableStateOf("")}
     fun run(which:String) {
-        if(which=="hotspot")links.startHotspot(a)
+        if(which=="hotspot"&&Build.VERSION.SDK_INT>=26)links.startHotspot(a)
         else if(which=="wait") links.listen(a) else links.list(a)
     }
     val ask=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){ grants->
@@ -202,7 +203,7 @@ internal object NearbyLinks {
     }
     Spacer(Modifier.height(8.dp));Rule()
     Row{
-        TextButton(onClick={section=if(section=="ap")"" else "ap"}){Text("临时热点")}
+        if(Build.VERSION.SDK_INT>=26)TextButton(onClick={section=if(section=="ap")"" else "ap"}){Text("临时热点")}
         TextButton(onClick={section=if(section=="bt")"" else "bt"}){Text("蓝牙直连")}
     }
     if(section=="ap"){

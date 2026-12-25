@@ -4,17 +4,17 @@
 
 把桌上的电脑、Mac 和安卓平板连成一个整体。按屏幕的实际摆放位置排好每一块显示器，鼠标从相邻边缘轻轻一滑，键盘随之切换，剪贴板一起带过去，右键还能把文件或整个文件夹直接发到旁边那台设备。
 
-所有连接都在局域网内由设备之间直接完成，全程加密。**无需注册账号，不经过云端，Android 免 Root，基于 Apache-2.0 免费开源。**
+键鼠、剪贴板和文件在局域网内直接加密传输。**无需注册账号，不经过云端，Android 免 Root，基于 Apache-2.0 免费开源。**
 
 <p align="center">
-  <a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.2"><img alt="版本：v0.3.5-preview.2" src="https://img.shields.io/badge/release-v0.3.5--preview.2-2ea44f"></a>
+  <a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.3"><img alt="版本：v0.3.5-preview.3" src="https://img.shields.io/badge/release-v0.3.5--preview.3-2ea44f"></a>
   <a href="LICENSE"><img alt="许可证：Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <img alt="平台：Windows、macOS、Android" src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Android-informational">
   <img alt="核心：Rust" src="https://img.shields.io/badge/core-Rust-dea584">
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.2">⬇ 下载 0.3.5 预览版 2</a></b> ·
+  <b><a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.3">⬇ 下载 0.3.5 预览版 3</a></b> ·
   <a href="README.md">English</a> ·
   <a href="#为什么选择屏间">为什么选择屏间</a> ·
   <a href="#功能">功能</a> ·
@@ -27,7 +27,19 @@
 
 ![屏间的屏幕排列：两块 Windows 屏幕分居 Mac 左右，Android 平板位于上方](docs/previews/desktop.png)
 
-> **0.3.5 预览版 2**　Windows 版自带 .NET，下载后直接安装或解压运行。Windows 安装包未签名，Android 使用开发证书，macOS 提供源码。欢迎反馈问题。
+> **0.3.5 预览版 3**　新增 Android 7 起的电视版。安卓首次打开即可设置无障碍，开启后自动显示配对码。Windows 版自带 .NET。Windows 安装包未签名，Android 使用开发证书，macOS 提供源码。欢迎反馈问题。
+
+| 首次下载 | 官方 | 加速一 | 加速二 |
+| --- | --- | --- | --- |
+| Android 电视 · 7+ | [GitHub](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.3/ScreenWeave-Android-TV.apk) | [gh-proxy.com](https://gh-proxy.com/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.3/ScreenWeave-Android-TV.apk) | [ghproxy.net](https://ghproxy.net/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.3/ScreenWeave-Android-TV.apk) |
+| 安卓手机和平板 · 9+ | [GitHub](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.3/ScreenWeave-Android-arm64.apk) | [gh-proxy.com](https://gh-proxy.com/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.3/ScreenWeave-Android-arm64.apk) | [ghproxy.net](https://ghproxy.net/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.3/ScreenWeave-Android-arm64.apk) |
+| Windows 安装版 | [GitHub](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.3/ScreenWeave-Setup.exe) | [gh-proxy.com](https://gh-proxy.com/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.3/ScreenWeave-Setup.exe) | [ghproxy.net](https://ghproxy.net/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.3/ScreenWeave-Setup.exe) |
+| Windows 便携版 | [GitHub](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.3/ScreenWeave-Windows-x64.zip) | [gh-proxy.com](https://gh-proxy.com/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.3/ScreenWeave-Windows-x64.zip) | [ghproxy.net](https://ghproxy.net/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.3/ScreenWeave-Windows-x64.zip) |
+| macOS 源码 | [GitHub](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.3/ScreenWeave-Source.zip) | [gh-proxy.com](https://gh-proxy.com/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.3/ScreenWeave-Source.zip) | [ghproxy.net](https://ghproxy.net/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.3/ScreenWeave-Source.zip) |
+
+旧版请先手动升级一次。以后打开「设备与权限 → 软件更新」，电视在首页选「软件更新」。默认从 GitHub 检查，有新版才提示，点击后才下载。可在更新设置中开启「国内加速」。
+
+两个加速站均为第三方，访问情况随网络变化。应用内会校验签名和文件。首次从浏览器下载请用[官方校验表](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.3/SHA256SUMS.txt)核对 SHA-256。
 
 ## 为什么选择屏间
 
@@ -60,18 +72,19 @@
 | Windows | Windows x64 | 运行安装程序，或完整解压便携 ZIP。无需另外下载或配置 .NET。未做 Authenticode 签名。 |
 | macOS | macOS 14 及以上，Apple Silicon | 本预览提供源码构建。接收键鼠需辅助功能权限；Mac 作为键鼠来源时需输入监控权限。 |
 | Android | Android 9 及以上，ARM64 | 开启屏间无障碍服务。支持可编辑的普通文本框。受保护的字段和部分自绘控件可能不接受输入。 |
+| Android TV | Android 7 及以上，32 位或 64 位 ARM | 只需一个电视 APK，用遥控器完成设置。在电脑端输入电视上的四位码。 |
 
 ## 快速上手
 
 1. **安装**　在每台设备上安装屏间（macOS 见[构建指南](docs/BUILD.md)）。
-2. **配对**　设备接入同一个可信网络，两端打开“添加设备”。在有键鼠的电脑上选择另一端，输入对方显示的四位码。
+2. **配对**　连到同一个可信网络。安卓首次打开点「去开启无障碍」，开启「屏间 · 共享键鼠」后返回。在电脑上打开「添加设备」，选中对方并输入它显示的四位码。两台电脑配对时，双方都打开「添加设备」。
 3. **排列**　进入屏幕排列，拖动屏幕让相邻边缘贴齐。仅角点相接时无法穿屏。
 4. **移入**　完成系统授权后，从相接的边缘移入另一台设备。
 
 ## 使用边界
 
-- 屏间共享键鼠，不传输画面。需要能直接看到目标屏幕。
-- 仅限局域网（私有、链路本地和回环 IPv4），不提供公网转发。
+- 屏间只共享键鼠和数据，使用时需要能看到目标屏幕。
+- 设备共享限局域网（私有、链路本地和回环 IPv4）。可关闭自动检查更新，离线仍能穿屏。
 - 部分安卓设备的省电策略可能冻结应用或网络，此时可能需要按电源键。
 - 系统安全界面和某些应用可能拒绝注入的输入。
 - 文件传输只在屏间设备之间进行，不能与独立的 LocalSend 客户端互传。

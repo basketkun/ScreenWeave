@@ -2,18 +2,26 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+// Keep the phone/tablet build and its existing Gradle tasks unchanged by default.
+val television = providers.gradleProperty("screenweaveTV").orNull == "true"
 android {
     namespace = "local.screenweave"
     compileSdk { version = release(37) { minorApiLevel = 1 } }
     defaultConfig {
         applicationId = "local.screenweave"
-        minSdk = 28
+        minSdk = if (television) 24 else 28
         targetSdk = 36
-        versionCode = 21
+        versionCode = 22
         versionName = "0.3.5"
-        ndk { abiFilters += "arm64-v8a" }
+        buildConfigField("boolean", "TELEVISION", television.toString())
+        manifestPlaceholders["television"] = television.toString()
+        manifestPlaceholders["needsTouch"] = (!television).toString()
+        ndk {
+            abiFilters += "arm64-v8a"
+            if (television) abiFilters += "armeabi-v7a"
+        }
     }
-    buildFeatures { compose = true; aidl = true }
+    buildFeatures { compose = true; aidl = true; buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

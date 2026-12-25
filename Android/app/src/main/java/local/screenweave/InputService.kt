@@ -66,8 +66,10 @@ class InputService:AccessibilityService(){
         super.onServiceConnected()
         touch=TouchStream(this,main,::warn){canReceive&&power.isInteractive&&!lockedNow()}
         lockTouch=TouchStream(this,main,::warn){allowLock(lockGeneration,lockEpoch)}
-        native=MouseBridge(this)
-        bubble=DeskBubble(this)
+        if(!BuildConfig.TELEVISION){
+            native=MouseBridge(this)
+            bubble=DeskBubble(this)
+        }
         instance=this;Hub.access=true
         if(Build.VERSION.SDK_INT>=33){
             serviceInfo=serviceInfo.apply{flags=flags or AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR}
@@ -116,7 +118,7 @@ class InputService:AccessibilityService(){
     internal fun update(v:J){
         bubble?.update(v)
         val l=v.map()
-        active=v.bool("can_capture")&&l.bool("mouse")
+        active=!BuildConfig.TELEVISION&&Build.VERSION.SDK_INT>=26&&v.bool("can_capture")&&l.bool("mouse")
         canReceive=v.bool("can_receive")
         val origin=l.str("source").ifEmpty{l.str("lead")}
         val provider=v.rows("devices").firstOrNull{it.str("id")==origin}
@@ -127,7 +129,7 @@ class InputService:AccessibilityService(){
         val token=l.str("epoch")+Displays.generation+active+canReceive+v.bool("login_input")+v.num("login_generation")+v.rows("devices").map{it.str("id")+it.bool("ready")+it.child("info").bool("control")}.toString()
         if(token==layoutToken)return
         stopSharing();layoutToken=token
-        if(!active)return
+        if(!active||Build.VERSION.SDK_INT<26)return
         val map=l.rows("screens");val me=v.str("id")
         for(s in map.filter{it.str("node")==me}){
             val native=v.rows("displays").firstOrNull{it.str("id")==s.str("id")}?:continue
@@ -150,6 +152,7 @@ class InputService:AccessibilityService(){
             }
         }
     }
+    @android.annotation.TargetApi(26)
     private inner class Edge(val manager:WindowManager,val p:WindowManager.LayoutParams,val native:J,val dx:Int,val dy:Int):View(this@InputService){
         init{
             isFocusable=true;isFocusableInTouchMode=true
@@ -240,7 +243,7 @@ class InputService:AccessibilityService(){
         if(!enabled)releaseCapture()else if(captured==null)Hub.activity?.requestPointer()
     }
     override fun onKeyEvent(event:KeyEvent):Boolean {
-        if(Hub.handle==0L||event.deviceId<0||event.device?.isVirtual!=false)return false
+        if(BuildConfig.TELEVISION||Hub.handle==0L||event.deviceId<0||event.device?.isVirtual!=false)return false
         if(event.keyCode==KeyEvent.KEYCODE_ESCAPE&&event.isCtrlPressed&&event.isAltPressed&&event.action==KeyEvent.ACTION_DOWN){
             Hub.action("pause","paused" to true);release();return true
         }

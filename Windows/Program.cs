@@ -57,7 +57,7 @@ sealed class Program : Application {
             var radio=Radio.SelfTest();
             var buttonRecovery=LocalMouseButtons.SelfTest();
             var inputLoop=InputLoop.SelfTest()&&MouseHookHealth.SelfTest()&&buttonRecovery&&Input.MotionSelfTest();
-            var updates=LocalUpdate.SelfTest(temp.FullName);
+            var updates=LocalUpdate.SelfTest(temp.FullName)&&DeskWindow.UpdateSelfTest();
             var localConfig=ClipboardBridge.ConfigurationSelfTest();
             var payload=new DataObject();
             payload.SetData(DataFormats.FileDrop,new[]{Path.Combine(temp.FullName,"会议记录.pdf")});

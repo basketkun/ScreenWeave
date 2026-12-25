@@ -1,4 +1,5 @@
 package local.screenweave
+import android.os.Build
 
 import android.app.Activity
 import android.content.Context
@@ -31,8 +32,13 @@ class WakePanel:Activity(){
         if(state!=null||!allowed(intent.getStringExtra("epoch").orEmpty(),intent.getStringExtra("from").orEmpty())||
             getSystemService(PowerManager::class.java).isInteractive){finishAndRemoveTask();return}
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
-        setShowWhenLocked(true)
-        setTurnScreenOn(true)
+        if(Build.VERSION.SDK_INT>=27){
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }else{
+            @Suppress("DEPRECATION")
+            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        }
         setContentView(TextView(this).apply{
             text="屏间 · 碰边唤醒";gravity=Gravity.CENTER;setTextColor(Color.LTGRAY);setBackgroundColor(Color.BLACK)
         })

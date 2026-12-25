@@ -16,6 +16,7 @@ MANIFEST = 'scripts/release-files.txt'
 WIN = 'ScreenWeave-Windows-x64.zip'
 SETUP = 'ScreenWeave-Setup.exe'
 APK = 'ScreenWeave-Android-arm64.apk'
+TV = 'ScreenWeave-Android-TV.apk'
 MAC = 'ScreenWeave-macOS-arm64.zip'
 PREVIEW = '--mac-source-only'
 FILL = bytes(1_000_001)
@@ -54,12 +55,17 @@ def windows(marker=b'', version=VERSION, notices=True, bundled=True, runtime_not
     (out/SETUP).write_bytes(b'MZ' + (out/WIN).read_bytes())
 
 
-def android(marker=b''):
-    with ZipFile(out/APK, 'w') as archive:
-        archive.writestr('AndroidManifest.xml', b'fixture')
-        archive.write(work/'docs/THIRD-PARTY-LICENSES.txt','assets/THIRD-PARTY-LICENSES.txt')
-        archive.writestr('classes.dex', b'fixture')
-        archive.writestr('lib/arm64-v8a/libscreenweave.so', FILL + marker)
+def android(marker=b'', arm32=True, wrong_arch=False):
+    def elf(bits, machine):
+        return b'\x7fELF' + bytes((bits, 1)) + bytes(12) + machine.to_bytes(2, 'little') + FILL + marker
+    for name in (APK, TV):
+        with ZipFile(out/name, 'w') as archive:
+            archive.writestr('AndroidManifest.xml', b'fixture')
+            archive.write(work/'docs/THIRD-PARTY-LICENSES.txt','assets/THIRD-PARTY-LICENSES.txt')
+            archive.writestr('classes.dex', b'fixture')
+            archive.writestr('lib/arm64-v8a/libscreenweave.so', elf(2, 183))
+            if name == TV and arm32:
+                archive.writestr('lib/armeabi-v7a/libscreenweave.so', elf(2, 183) if wrong_arch else elf(1, 40))
 
 
 def digests(data, read, expected):
@@ -100,6 +106,10 @@ with TemporaryDirectory() as folder:
     (out/MAC).unlink()
     android(b'/Users/' + b'fixture/.cargo/registry')
     package(PREVIEW, error='Local build path in ' + APK)
+    android(arm32=False)
+    package(PREVIEW, error='Unexpected Android engines in ' + TV)
+    android(wrong_arch=True)
+    package(PREVIEW, error='Wrong engine architecture in ' + TV)
     android()
     windows(notices=False)
     package(PREVIEW, error='Missing or stale third-party notices in ' + WIN)
@@ -122,13 +132,14 @@ with TemporaryDirectory() as folder:
     copyfile(ROOT/MANIFEST, work/MANIFEST)
     package(PREVIEW)
     assert '无需单独下载安装' in (out/'快速开始.md').read_text()
+    assert TV in (out/'快速开始.md').read_text()
     prefix = 'ScreenWeave/'
     with ZipFile(out/'ScreenWeave-Source.zip') as source:
         assert set(source.namelist()) == {prefix + name for name in files}
         check_docs(source)
     bundle, = out.glob('ScreenWeave-*-preview.zip')
     hashes = 'SHA256SUMS.txt'
-    outer = {SETUP, WIN, APK, 'ScreenWeave-Source.zip', '快速开始.md', bundle.name}
+    outer = {SETUP, WIN, APK, TV, 'ScreenWeave-Source.zip', '快速开始.md', bundle.name}
     digests((out/hashes).read_bytes(), lambda n: (out/n).read_bytes(), outer)
     with ZipFile(bundle) as archive:
         assert all(n.startswith(prefix) for n in archive.namelist())

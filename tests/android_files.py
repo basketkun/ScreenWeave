@@ -39,11 +39,8 @@ def run():
     assert adb('emu','avd','name').decode().splitlines()[0]=='SWFilesQA'
     assert shell('getprop ro.build.version.sdk')=='36'
     assert shell("test ! -e "+DEST+" && test ! -e "+SRC+" && test ! -e /sdcard/Documents/test.txt && echo empty")=='empty'
-    click('开始连接')
-    buttons=tree()
-    if any('notifications?' in n.get('text','') for n in buttons):
-        click('DON’T ALLOW',buttons)
-    click('＋  添加设备')
+    click('暂时只传文件')
+    assert any(n.get('text')=='完成' for n in tree()),'Pairing did not open after file-only setup'
     os.environ.update(SW_TWO_DISPLAYS='1',SW_PEER_NAME='Mac · 测试桌面',SW_BIND='127.0.0.1:0')
     p=spawn([sys.executable,'tests/peer.py',os.environ['SW_TEST_LIB']])
     try:

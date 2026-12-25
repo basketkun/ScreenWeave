@@ -93,7 +93,7 @@ class DeskUpdate:BroadcastReceiver(){
         if(i.action!=Intent.ACTION_MY_PACKAGE_REPLACED || Hub.running ||
             !c.getSystemService(UserManager::class.java).isUserUnlocked ||
             !DeskService.resumeAfterUpdate(c))return
-        runCatching{c.startForegroundService(Intent(c,DeskService::class.java))}
+        runCatching{androidx.core.content.ContextCompat.startForegroundService(c,Intent(c,DeskService::class.java))}
     }
 }
 
@@ -183,7 +183,7 @@ class DeskService:Service(),DisplayManager.DisplayListener {
             .setContentText(if(requests>0)"有 $requests 个文件请求待确认" else if(v.rows("pending").isNotEmpty())"有待确认的配对请求" else "已连接 "+v.rows("devices").count{it.bool("online")}+" 台其他设备")
             .setContentIntent(open).setOnlyAlertOnce(true).setSilent(true).setOngoing(true)
             .addAction(0,m,service(TOGGLE,1))
-            .apply{if(Hub.access)addAction(0,if(DeskBubble.enabled(this@DeskService))"隐藏悬浮球" else "显示悬浮球",service(BUBBLE,3))}
+            .apply{if(Hub.access && !BuildConfig.TELEVISION)addAction(0,if(DeskBubble.enabled(this@DeskService))"隐藏悬浮球" else "显示悬浮球",service(BUBBLE,3))}
             .addAction(0,"退出",service(STOP,2)).build()
     }
     internal fun updateNotification(){
@@ -203,13 +203,13 @@ class DeskService:Service(),DisplayManager.DisplayListener {
         super.onCreate()
         try{
             val nm=getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(NotificationChannel(CHANNEL,"键鼠共享",NotificationManager.IMPORTANCE_LOW))
+            if(Build.VERSION.SDK_INT>=26)nm.createNotificationChannel(NotificationChannel(CHANNEL,"键鼠共享",NotificationManager.IMPORTANCE_LOW))
             if(Build.VERSION.SDK_INT>=29)startForeground(ID,notification(),ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
             else startForeground(ID,notification())
             val dir=File(filesDir,"desk");val inbox=File(filesDir,"received")
             val key=Credentials.load(this)
             val cfg=obj("op" to "open","dir" to dir.absolutePath,"inbox" to inbox.absolutePath,
-                "identity" to key,"file_inbox" to true,"receiver_ready" to false,"os" to "Android","name" to Build.MODEL,"displays" to Displays.read(this))
+                "identity" to key,"television" to BuildConfig.TELEVISION,"file_inbox" to true,"receiver_ready" to false,"os" to "Android","name" to Build.MODEL,"displays" to Displays.read(this))
             val r=J(Native.call(0,cfg.toString()))
             require(r.optLong("handle")!=0L){r.str("error")}
             Hub.handle=r.getLong("handle");Hub.active=this;Hub.running=true;Hub.error=""

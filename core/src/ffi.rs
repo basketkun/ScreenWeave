@@ -23,6 +23,7 @@ fn call(h: u64, s: &str) -> Result<Value> {
         "idle_fixture" => crate::idle_fixture::open(std::path::Path::new(
             v["dir"].as_str().context("fixture dir")?,
         ))?,
+        "update_feed" if h == 0 => crate::updates::check(&v)?,
         "identity" => json!({"identity":Identity::new()?.encode()}),
         "open" => {
             let e = Arc::new(Engine::open(serde_json::from_value(v)?)?);

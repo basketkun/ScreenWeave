@@ -20,6 +20,9 @@ impl Desk {
         Self::with_file_inbox(name, displays, matches!(name, "macOS" | "Windows"))
     }
     fn with_file_inbox(name: &str, displays: usize, file_inbox: bool) -> Self {
+        Self::configured(name, displays, file_inbox, false)
+    }
+    fn configured(name: &str, displays: usize, file_inbox: bool, television: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let ident = Identity::new().unwrap();
         let id = ident.id().unwrap();
@@ -30,6 +33,7 @@ impl Desk {
             os: name.into(),
             identity: ident.encode(),
             receiver_ready: None,
+            television,
             file_inbox,
             discover: Some(false),
             addr: "127.0.0.1:0".into(),
@@ -3110,4 +3114,22 @@ fn auto_accept_files_falls_back_if_inbox_unavailable_and_excludes_clipboard() {
     });
     assert!(w.engine.command(req("inbox")).is_err());
     assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
+}
+
+#[test]
+fn television_pairs_from_desktop_without_granting_lock_screen_control() {
+    let pc = Desk::fresh("Windows", 1);
+    let tv = Desk::configured("Android", 1, true, true);
+    assert_eq!(tv.view()["auto_login_mouse"], false);
+    tv.cmd(json!({"op":"pairing","enabled":true}));
+    let pin = tv.view()["pair_pin"].clone();
+    pc.cmd(json!({"op":"connect","addr":tv.addr,"id":tv.id}));
+    pc.wait("TV quick pair", |v| v["pending"][0]["quick"] == true);
+    pc.cmd(json!({"op":"verify_pin","id":tv.id,"pin":pin}));
+    tv.wait("TV receives unlocked only", |v| v["can_receive"] == true);
+    assert_eq!(tv.view()["login_device"], "");
+    assert_eq!(tv.view()["pair_pin"], "");
+    assert_eq!(tv.view()["layout"]["lead"], pc.id);
+    let tablet = Desk::fresh("Android", 1);
+    assert_eq!(tablet.view()["auto_login_mouse"], true);
 }

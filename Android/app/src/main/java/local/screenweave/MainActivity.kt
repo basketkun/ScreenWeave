@@ -20,6 +20,25 @@ import java.io.File
 class MainActivity:ComponentActivity(){
     internal var companionLink:CompanionLink?=null
     internal var page by mutableIntStateOf(0)
+    internal var tvDetails by mutableStateOf(false)
+    internal var foreground by mutableStateOf(false)
+    internal var askAccess by mutableStateOf(false)
+    internal var returnedWithoutAccess by mutableStateOf(false)
+    private val setup by lazy { getSharedPreferences("welcome",MODE_PRIVATE) }
+    private var openedSettings=false
+    private var startAfterAccess=false
+    private var pairOnFirstStart by mutableStateOf(false)
+    private fun needsSetup()=!Hub.access && !setup.getBoolean("accessExplained",false)
+    internal fun finishAccess(startSharing:Boolean){
+        setup.edit().putBoolean("accessExplained",true).apply()
+        askAccess=false
+        openedSettings=false
+        if(startSharing && startAfterAccess && !Hub.running){
+            pairOnFirstStart=!BuildConfig.TELEVISION
+            startDesk()
+        }
+        startAfterAccess=false
+    }
     internal var pair by mutableStateOf(false)
     internal var chooseSend by mutableStateOf(false)
     internal var inbox by mutableStateOf("")
@@ -56,33 +75,62 @@ class MainActivity:ComponentActivity(){
             companionLink=runCatching{CompanionLink(this)}.getOrNull()
         }
         Hub.activity=this;inbox=getSharedPreferences("sw-inbox",MODE_PRIVATE).getString("folder",null)?:""
-        setContent{ScreenWeaveApp(this)}
+        askAccess=needsSetup()
+        val existing=File(filesDir,"desk/desk-v1.json").exists()||
+            getSharedPreferences("continuity",MODE_PRIVATE).contains("resumeOnOpen")
+        startAfterAccess=savedInstanceState?.getBoolean("firstStart")?:(!existing && intent.action==Intent.ACTION_MAIN)
+        openedSettings=savedInstanceState?.getBoolean("openedAccess")==true
+        setContent{
+            LaunchedEffect(Hub.access,foreground){
+                if(foreground&&Hub.access){
+                    if(askAccess||startAfterAccess)finishAccess(true)
+                    else if(!setup.getBoolean("accessExplained",false))finishAccess(false)
+                }
+            }
+            LaunchedEffect(pairOnFirstStart,foreground,Hub.running,Hub.state.str("id")){
+                if(pairOnFirstStart && foreground && Hub.running && Hub.state.str("id").isNotEmpty()){
+                    pairOnFirstStart=false
+                    if(!chooseSend && Hub.state.rows("devices").isEmpty())pairing(true)
+                }
+            }
+            ScreenWeaveApp(this)
+        }
         if(savedInstanceState==null)processShare(intent)
-        window.decorView.setOnCapturedPointerListener{_,e->InputService.instance?.handleRelative(e)?:fallbackRelative(e)}
+        if(!BuildConfig.TELEVISION && Build.VERSION.SDK_INT>=26)window.decorView.setOnCapturedPointerListener{_,e->InputService.instance?.handleRelative(e)?:fallbackRelative(e)}
+    }
+    override fun onSaveInstanceState(outState:Bundle){
+        outState.putBoolean("firstStart",startAfterAccess)
+        outState.putBoolean("openedAccess",openedSettings)
+        super.onSaveInstanceState(outState)
     }
     override fun onNewIntent(intent:Intent){super.onNewIntent(intent);setIntent(intent);processShare(intent)}
     @Suppress("DEPRECATION")
     private fun processShare(i:Intent?){
-        if(i?.getBooleanExtra("openTransfers",false)==true)page=3
+        if(i?.getBooleanExtra("openTransfers",false)==true){page=3;tvDetails=true}
         val list=when(i?.action){
             Intent.ACTION_SEND->listOfNotNull(i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
             Intent.ACTION_SEND_MULTIPLE->i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.toList()?:emptyList()
             else->emptyList()
         }.filter{it.scheme=="content"&&it.authority!="$packageName.files"}.distinct()
         if(list.size>128){Hub.note("一次可发送 1 至 128 项，请分批选择");return}
-        if(list.isNotEmpty()){Hub.pick=list;chooseSend=true;page=3}
+        if(list.isNotEmpty()){Hub.pick=list;chooseSend=true;page=3;tvDetails=true}
     }
     private var checkedResume=false
     override fun onStart(){
-        super.onStart();Hub.inApp=true;InputService.instance?.bubbleChanged()
+        super.onStart();foreground=true;Hub.inApp=true;InputService.instance?.bubbleChanged()
         if(checkedResume)return
         checkedResume=true
-        if(!Hub.running && intent.action==Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER)
+        if(!Hub.running && intent.action==Intent.ACTION_MAIN && (intent.hasCategory(Intent.CATEGORY_LAUNCHER)||intent.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER))
             && !getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked
             && DeskService.resumeOnOpen(this))startDesk()
     }
     override fun onResume(){
         super.onResume()
+        Updates.onResume(this)
+        if(openedSettings){
+            returnedWithoutAccess=!Hub.access
+            openedSettings=false
+        }
         if(Build.VERSION.SDK_INT>=33)companionLink?.refresh()
         Hub.activity=this;Hub.active?.reconcileScreen();Hub.refresh();Hub.active?.report();inboxVersion++
         InputService.instance?.resumeNative(foreground=true)
@@ -90,6 +138,7 @@ class MainActivity:ComponentActivity(){
     override fun onWindowFocusChanged(hasFocus:Boolean){super.onWindowFocusChanged(hasFocus);Hub.focused=hasFocus;if(hasFocus){Hub.active?.reconcileScreen();Hub.active?.clipboard?.onFocus()}}
     override fun onConfigurationChanged(newConfig:Configuration){super.onConfigurationChanged(newConfig);Hub.active?.report()}
     override fun onStop(){
+        foreground=false
         Hub.active?.clipboard?.cancelDeferred()
         if(pair)pairing(false)
         if(focusPad){releasePointer();if(Hub.running)Hub.action("release")}
@@ -107,7 +156,7 @@ class MainActivity:ComponentActivity(){
         }else startDesk()
     }
     private fun startDesk(){
-        runCatching{startForegroundService(Intent(this,DeskService::class.java))}.onFailure{Hub.error="无法在后台启动，请保持应用在前台再试"}
+        runCatching{androidx.core.content.ContextCompat.startForegroundService(this,Intent(this,DeskService::class.java))}.onFailure{Hub.error="无法在后台启动，请保持应用在前台再试"}
     }
     internal fun stop(){
         DeskService.rememberRunning(this,false)
@@ -118,7 +167,13 @@ class MainActivity:ComponentActivity(){
         if(!visible)NearbyLinks.dismiss()
         if(Hub.running)Hub.action("pairing","enabled" to visible)
     }
-    internal fun accessibility(){startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))}
+    internal fun accessibility(){
+        openedSettings=true
+        val opened=listOf(Settings.ACTION_ACCESSIBILITY_SETTINGS,Settings.ACTION_SETTINGS).any{action->
+            runCatching{startActivity(Intent(action))}.isSuccess
+        }
+        if(!opened){openedSettings=false;returnedWithoutAccess=true;Hub.note("请在系统设置中打开无障碍服务")}
+    }
     internal fun chooseInbox(){folder.launch(null)}
     internal fun chooseFiles(id:String,mode:String,tree:Boolean=false){
         Hub.pendingShare=Triple(Hub.handle,id,mode to Hub.state.map().str("epoch"))
@@ -140,11 +195,11 @@ class MainActivity:ComponentActivity(){
         if(n>=0){showNumber=(n+1).toString();Hub.main.postDelayed({showNumber=""},2400)}
     }
     internal fun requestPointer(){
-        if(!focusPad)return
+        if(!focusPad||Build.VERSION.SDK_INT<26)return
         window.decorView.apply{isFocusableInTouchMode=true;requestFocus();post{if(hasWindowFocus())requestPointerCapture()}}
     }
     internal fun releasePointer(){
-        if(window.decorView.hasPointerCapture())window.decorView.releasePointerCapture()
+        if(Build.VERSION.SDK_INT>=26&&window.decorView.hasPointerCapture())window.decorView.releasePointerCapture()
     }
     private fun fallbackRelative(e:MotionEvent):Boolean{
         if(!focusPad)return false
@@ -168,6 +223,8 @@ class MainActivity:ComponentActivity(){
         }
         return super.dispatchGenericMotionEvent(event)
     }
+    // ComponentActivity inherits this public Activity callback from androidx.core.
+    @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event:KeyEvent):Boolean{
         if(focusPad&&!Hub.access&&event.deviceId>=0){
             if(event.keyCode==KeyEvent.KEYCODE_ESCAPE&&event.isCtrlPressed&&event.isAltPressed){

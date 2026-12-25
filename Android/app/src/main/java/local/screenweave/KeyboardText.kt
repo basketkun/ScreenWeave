@@ -66,6 +66,16 @@ internal object KeyboardText {
         return true
     }
 
+    // Android 7 exposes an EditText hint as its text. An empty framework
+    // editor has neither a selection nor text traversal actions. Do not
+    // guess for custom nodes or when there is evidence of real content.
+    fun emptyEditor(api:Int,standard:Boolean,hasText:Boolean,showsHint:Boolean,
+                    start:Int,end:Int,granularities:Int,canSelect:Boolean):Boolean {
+        if(api>=26 && showsHint)return true
+        return standard && (api<26 || !hasText) && start == -1 && end == -1 &&
+            granularities==0 && !canSelect
+    }
+
     // Older Android and some custom editors expose a focused node but no input connection.
     // Only edit a fresh, visible selection on the requested display. No clipboard or history.
     @Suppress("DEPRECATION")
@@ -82,13 +92,16 @@ internal object KeyboardText {
             }finally{window.recycle()}
             val actions=field.actionList
             if(actions.none{it.id==Node.ACTION_SET_TEXT})return false
-            val old=if(field.isShowingHintText)"" else field.text?.let{
+            val canSelect=actions.any{it.id==Node.ACTION_SET_SELECTION}
+            val empty=emptyEditor(Build.VERSION.SDK_INT,field.className?.toString()=="android.widget.EditText",
+                !field.text.isNullOrEmpty(),Build.VERSION.SDK_INT>=26 && field.isShowingHintText,
+                field.textSelectionStart,field.textSelectionEnd,field.movementGranularities,canSelect)
+            val old=if(empty)"" else field.text?.let{
                 if(it.length>LIMIT)return false
                 it.toString()
             }?:return false
             val change=edit(old,field.textSelectionStart,field.textSelectionEnd,insert,forward)?:return false
             if(change.text==old&&change.cursor==field.textSelectionStart&&change.cursor==field.textSelectionEnd)return true
-            val canSelect=actions.any{it.id==Node.ACTION_SET_SELECTION}
             if(change.cursor!=change.text.length && !canSelect)return false
             if(!field.performAction(Node.ACTION_SET_TEXT,Bundle().apply{
                 putCharSequence(Node.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,change.text)

@@ -23,6 +23,20 @@ class KeyboardTextTest {
         assertNull(KeyboardText.edit("ok",1,12,null))
         assertNull(KeyboardText.edit("a".repeat(16384),0,0,"b"))
     }
+    @Test fun distinguishEmptyAndroid7EditTextFromTextWithMissingSelection() {
+        fun empty(api:Int=24,standard:Boolean=true,text:Boolean=true,hint:Boolean=false,
+                  start:Int=-1,end:Int=-1,movement:Int=0,select:Boolean=false)=
+            KeyboardText.emptyEditor(api,standard,text,hint,start,end,movement,select)
+        assertTrue(empty()) // API 24 returns the placeholder as the node text.
+        assertTrue(empty(text=false))
+        assertTrue(empty(api=26,hint=true))
+        assertTrue(empty(api=28,text=false))
+        assertFalse(empty(api=26))
+        assertFalse(empty(standard=false))
+        assertFalse(empty(start=0,end=0))
+        assertFalse(empty(movement=31))
+        assertFalse(empty(select=true))
+    }
     @Test fun passwordVariantsNeverUseNodeEditing() {
         for(v in listOf(InputType.TYPE_TEXT_VARIATION_PASSWORD,InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
                 InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD))

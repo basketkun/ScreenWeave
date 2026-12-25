@@ -29,7 +29,17 @@ internal val colors:ColorScheme @Composable get()=MaterialTheme.colorScheme
 private val labels=listOf("屏幕排列","键盘与鼠标","剪贴板","文件传输","Agent","设备与权限")
 
 @Composable internal fun ScreenWeaveApp(a:MainActivity){
-    MaterialTheme(colorScheme=if(isSystemInDarkTheme())dark else light){
+    MaterialTheme(colorScheme=if(BuildConfig.TELEVISION||isSystemInDarkTheme())dark else light){
+        if(a.askAccess){AccessWelcome(a);return@MaterialTheme}
+        LaunchedEffect(a.foreground){
+            if(a.foreground){kotlinx.coroutines.delay(8000);Updates.onOpen(a)}
+        }
+        Updates.Panel(a)
+        if(BuildConfig.TELEVISION&&!a.tvDetails&&!a.chooseSend){
+            TelevisionHome(a)
+            return@MaterialTheme
+        }
+        if(BuildConfig.TELEVISION&&!a.pair&&!a.chooseSend&&!a.focusPad)BackHandler{a.tvDetails=false}
         Surface(Modifier.fillMaxSize(),color=colors.background){
             BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()){
                 val wide=maxWidth>=780.dp
@@ -46,6 +56,7 @@ private val labels=listOf("屏幕排列","键盘与鼠标","剪贴板","文件�
                         Button(onClick=a::start,modifier=Modifier.width(215.dp).height(48.dp)){Text("开始连接",fontSize=16.sp)}
                         Spacer(Modifier.height(15.dp))
                         Hint("配对后，移动鼠标即可跨屏。")
+                        TextButton(onClick={Updates.show(a)}){Text(if(Updates.prompt)"有新版本" else "软件更新")}
                         if(Hub.error.isNotBlank())Text(Hub.error,color=colors.error,modifier=Modifier.padding(14.dp))
                     }
                 }else if(a.focusPad){
@@ -65,6 +76,7 @@ private val labels=listOf("屏幕排列","键盘与鼠标","剪贴板","文件�
                                 Image(painterResource(R.drawable.ic_launcher),null,Modifier.size(38.dp))
                                 Spacer(Modifier.width(9.dp));Text("屏间",fontSize=22.sp,fontWeight=FontWeight.Bold)
                             }
+                            if(BuildConfig.TELEVISION)TextButton(onClick={a.tvDetails=false}){Text("返回电视首页")}
                             labels.forEachIndexed{i,label->Nav(a,label,i,Modifier.fillMaxWidth(),false)}
                             Spacer(Modifier.height(26.dp));Heading("我的设备")
                             v.devices().forEach{d->
@@ -95,6 +107,7 @@ private val labels=listOf("屏幕排列","键盘与鼠标","剪贴板","文件�
                                         if(!wide)TextButton(onClick={a.pairing(true)}){Text("添加设备")}
                                         FilledTonalButton(onClick={Hub.toggle()}){Text(if(v.bool("active"))"暂停共享" else "开启共享")}
                                     }
+                                    if(Updates.prompt && a.page!=5)TextButton(onClick={Updates.show(a)}){Text("有新版本 · 查看更新")}
                                     val req=v.str("request")
                                     if(req.isNotBlank()&&v.bool("is_leader"))Panel{
                                         Line(v.nameOf(req)+" 请求接任主设备","交接后由它管理全局布局"){

@@ -4,17 +4,17 @@
 
 Turn the computers, Mac and Android tablet on your desk into one seamless workspace. Arrange every display the way it physically sits, then glide the pointer across a shared edge: the keyboard follows, the clipboard comes along, and a right-click sends files or whole folders to the device next to it.
 
-Everything runs directly between your devices on your local network, encrypted end to end. **No account. No cloud. No root. Free and open source under Apache-2.0.**
+Input, clipboard and file transfers travel directly over the local network with end-to-end encryption. **No account. No cloud. No root. Free and open source under Apache-2.0.**
 
 <p align="center">
-  <a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.2"><img alt="Release: v0.3.5-preview.2" src="https://img.shields.io/badge/release-v0.3.5--preview.2-2ea44f"></a>
+  <a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.3"><img alt="Release: v0.3.5-preview.3" src="https://img.shields.io/badge/release-v0.3.5--preview.3-2ea44f"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <img alt="Platforms: Windows, macOS, Android" src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Android-informational">
   <img alt="Core: Rust" src="https://img.shields.io/badge/core-Rust-dea584">
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.2">⬇ Download 0.3.5 preview 2</a></b> ·
+  <b><a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.3">⬇ Download 0.3.5 preview 3</a></b> ·
   <a href="README_zh.md">中文</a> ·
   <a href="#why-screenweave">Why ScreenWeave?</a> ·
   <a href="#features">Features</a> ·
@@ -27,7 +27,7 @@ Everything runs directly between your devices on your local network, encrypted e
 
 ![ScreenWeave screen layout: two Windows displays on either side of a Mac, with an Android tablet above](docs/previews/desktop.png)
 
-> **0.3.5 preview 2.** Both Windows packages include .NET. The Windows builds are unsigned. The Android APK uses a development certificate. The macOS app is distributed as source in this preview. Expect rough edges and please report issues.
+> **0.3.5 preview 3.** The new Android TV build works with a D-pad on Android 7 and later. Android now guides you through Accessibility on first launch. Both Windows packages include .NET. The Windows builds are unsigned. Both APKs use the existing development certificate. The macOS app is distributed as source in this preview. Expect rough edges and please report issues.
 
 ## Why ScreenWeave?
 
@@ -60,18 +60,23 @@ Everything runs directly between your devices on your local network, encrypted e
 | Windows | Windows x64 | Run the installer or extract the entire portable ZIP. No separate .NET installation is needed. No Authenticode signature. |
 | macOS | macOS 14 or later, Apple Silicon | Source build in this preview. Accessibility permission to receive input; Input Monitoring when the Mac provides the keyboard and mouse. |
 | Android | Android 9 or later, ARM64 | Enable the ScreenWeave accessibility service. Text entry works in compatible focused editors. Restricted fields and some custom views may block it. |
+| Android TV | Android 7 or later, ARMv7 or ARM64 | [One TV APK](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.3/ScreenWeave-Android-TV.apk) for both architectures. Set it up with the remote, then type the TV code on your computer. |
 
 ## Quick start
 
 1. **Install** ScreenWeave on each device (see [build guide](docs/BUILD.md) for macOS).
-2. **Pair.** Connect the devices to the same trusted network and open **Add Device** on both. On the computer with your keyboard and mouse, select the other device and enter the four-digit code it shows.
+2. **Pair.** Join the same trusted network. On Android, enable the ScreenWeave accessibility service at first launch and return to see the pairing code. On your computer, select **Add Device** and enter that code. Between two computers, open **Add Device** on both.
 3. **Arrange.** Open the screen layout and drag the screens so that neighbouring edges touch. Corners that only touch at a point cannot be crossed.
 4. **Move.** After granting the system permissions, move the pointer across a touching edge to switch devices.
 
+### Updates
+
+Install this preview manually once. Open **Devices & permissions → Software updates**, or **Software updates** on the TV home screen. By default, a foreground check runs at most once a day. Downloads and installation require confirmation. Turn on 国内加速 to try two third-party routes if GitHub is unavailable. The clients verify the signed index and SHA-256 before offering a file. See the [Chinese download table](README_zh.md) for first-time downloads.
+
 ## Limitations
 
-- ScreenWeave shares input, not video. You need to be able to see the target screen.
-- Local network only (private, link-local and loopback IPv4). No internet relay.
+- You need to see the target display because ScreenWeave only shares input and data.
+- Sharing uses private, link-local or loopback IPv4. It works offline with update checks disabled.
 - Power saving on some Android devices can freeze the app or network; pressing the power button may be needed.
 - Protected system screens and some apps may reject injected input.
 - File transfers work between ScreenWeave devices only; they are not compatible with standalone LocalSend clients.

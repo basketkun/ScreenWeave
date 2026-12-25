@@ -99,6 +99,7 @@ impl State {
             Saved {
                 first_pair_defaults: true,
                 first_pair_start: true,
+                login_mouse_configured: cfg.television,
                 agent_local: matches!(cfg.os.as_str(), "macOS" | "Windows"),
                 ..Saved::default()
             }

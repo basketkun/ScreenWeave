@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct WindowView: View {
+  @ObservedObject private var updates = SoftwareUpdates.shared
   @ObservedObject var store: Store
   var body: some View {
     HStack(spacing: 0) {
@@ -13,6 +14,10 @@ struct WindowView: View {
           HStack {
             Text(store.section.rawValue).font(.system(size: 23, weight: .semibold)).tracking(-0.6)
             Spacer()
+            if updates.prompt && store.section != .privacy {
+              Button("有新版本") { store.section = .privacy }
+              Button("稍后") { updates.deferVersion() }.buttonStyle(.plain)
+            }
             Button(action: store.toggle) {
               Label(
                 store.active ? "暂停共享" : "恢复共享",
@@ -60,6 +65,7 @@ struct WindowView: View {
       }
     }.frame(minWidth: 835, minHeight: 610).ignoresSafeArea(.container, edges: .top)
       .tint(Ink.accent)
+      .task { await updates.whenVisible() }
       .sheet(isPresented: $store.add, onDismiss: { store.pairing(false) }) {
         PairView(store: store)
       }
@@ -671,6 +677,7 @@ struct AgentSettings: View {
 struct Privacy: View {
   @ObservedObject var store: Store
   var body: some View {
+    UpdateControls()
     MiniLabel("息屏与唤醒")
     Surface {
       Setting("屏幕熄灭后", "moon.stars.fill", .indigo, "默认保持连接，移入时自动点亮。锁屏后仍需本人解锁。") {

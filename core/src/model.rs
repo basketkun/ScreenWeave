@@ -181,6 +181,8 @@ pub struct Config {
     pub displays: Vec<Display>,
     pub discover: Option<bool>,
     pub receiver_ready: Option<bool>,
+    /// Receiving-only TV builds do not set up remote lock-screen control.
+    pub television: bool,
     /// Only front ends that can show and accept one pending offer opt in.
     pub file_inbox: bool,
 }

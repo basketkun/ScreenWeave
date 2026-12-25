@@ -62,7 +62,7 @@ Rust 核心在 `core/src`。桌面与 Android 共用显示器几何、角色、�
 在源码根目录构建。先准备目标平台所需编译器。Mac 脚本默认查找 `.build/toolchain/mingw/bin` 和 `.build/toolchain/android-ndk-r27d`。已有 MinGW 可放入 PATH，NDK 可用 `ANDROID_NDK_HOME` 指定。首次构建需联网获取 Cargo 和 Gradle 依赖。
 
 ```sh
-rustup target add aarch64-apple-darwin x86_64-pc-windows-gnullvm aarch64-linux-android
+rustup target add aarch64-apple-darwin x86_64-pc-windows-gnullvm aarch64-linux-android armv7-linux-androideabi
 cargo test --locked
 bash scripts/test-input-mac.sh
 bash scripts/test-clipboard-mac.sh
@@ -72,11 +72,15 @@ bash scripts/build-mac.sh --test-only
 python3 tests/agent_mcp.py --selectors
 python3 tests/agent_mcp.py
 python3 tests/agent_codex.py
-bash -c 'source scripts/env.sh && cargo build --release --locked --lib --target x86_64-pc-windows-gnullvm --target aarch64-linux-android'
+bash -c 'source scripts/env.sh && cargo build --release --locked --lib --target x86_64-pc-windows-gnullvm --target aarch64-linux-android --target armv7-linux-androideabi'
 cp target/x86_64-pc-windows-gnullvm/release/screenweave.dll Windows/
-mkdir -p Android/app/src/main/jniLibs/arm64-v8a
+mkdir -p Android/app/src/main/jniLibs/{arm64-v8a,armeabi-v7a} dist
 cp target/aarch64-linux-android/release/libscreenweave.so Android/app/src/main/jniLibs/arm64-v8a/
-(cd Android && ./gradlew :app:assembleRelease)
+cp target/armv7-linux-androideabi/release/libscreenweave.so Android/app/src/main/jniLibs/armeabi-v7a/
+(cd Android && ./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease)
+cp Android/app/build/outputs/apk/release/app-release.apk dist/ScreenWeave-Android-arm64.apk
+(cd Android && ./gradlew -PscreenweaveTV=true :app:testDebugUnitTest :app:lintRelease :app:assembleRelease)
+cp Android/app/build/outputs/apk/release/app-release.apk dist/ScreenWeave-Android-TV.apk
 ```
 
 Windows 发布脚本使用微软的[自包含单文件发布](https://learn.microsoft.com/dotnet/core/deploying/single-file/overview)，目标为 `win-x64`，启用压缩，保留 WPF 所需程序集。首次启动由 .NET 提取原生库。构建脚本以隔离环境运行自检，检查宿主使用内置解析器，并在安装包解压后重新验证。受管试用版继续验证原有六个程序文件，运行时许可随版本存放。更新运行时安全补丁时使用已修补的 .NET 10 SDK 重新发布。
@@ -90,7 +94,7 @@ Windows 发布脚本使用微软的[自包含单文件发布](https://learn.micr
 
 在只含 `scripts/release-files.txt` 所列文件的干净副本中构建。发布用的原生库先加载 `scripts/env.sh`，再用空的 Cargo 输出目录编译。使用 Bash 时可运行 `source scripts/env.sh` 和 `export CARGO_TARGET_DIR="$(mktemp -d)"`，复制原生库时将前文的 `target/` 换成 `"$CARGO_TARGET_DIR"/`。构建过的依赖可能含有本机目录，不能靠设置新的映射参数清除旧缓存。
 
-核对 Windows 安装版与便携版的版本、应用签名状态，以及 Android 的包名、版本、签名和对齐情况。将已核对的 `ScreenWeave-Setup.exe`、`ScreenWeave-Windows-x64.zip` 和 `ScreenWeave-Android-arm64.apk` 放入副本下空的 `dist/`。0.3.5 预览只随附 macOS 源码，运行以下命令。
+核对 Windows 安装版与便携版的版本、应用签名状态，以及 Android 的包名、版本、签名和对齐情况。将已核对的 `ScreenWeave-Setup.exe`、`ScreenWeave-Windows-x64.zip`、`ScreenWeave-Android-arm64.apk` 和 `ScreenWeave-Android-TV.apk` 放入副本下空的 `dist/`。0.3.5 预览只随附 macOS 源码，运行以下命令。
 
 ```sh
 python3 scripts/check-public.py
@@ -100,6 +104,18 @@ python3 scripts/package.py --mac-source-only
 ```
 
 完整的三端发行包使用 `python3 scripts/package.py`，还需要已签名的 `ScreenWeave-macOS-arm64.zip` 并通过更新身份检查。预览模式拒绝混入 Mac 应用。打包脚本只接收已审查的源码文件，核验预览图、平台包结构、编译路径和安装器内含的便携包。外层校验表用于单独下载的附件，解压完整包后用其中的同名校验表核对包内文件。
+
+## 发布预览更新
+
+两个 APK 使用同一个包名和签名。默认 Gradle 任务构建 Android 9+ ARM64 普通版。`-PscreenweaveTV=true` 构建 Android 7+ ARMv7/ARM64 电视版。两者会写入同一输出路径，每次构建后应立即复制并改名。Windows 打包脚本会依次构建、保存、检查签名、16 KiB 对齐、最低 SDK 和电视启动入口。跨平台打包还检查 ELF 架构。
+
+新版本要递增 Android 的 versionCode、Windows 的 FileVersion 末位、Mac 主应用和访达扩展的 CFBundleVersion。确认平台包和源码包均已生成，在发布机上用独立的更新签名密钥生成清单。该密钥应只允许当前用户读取，保存在源码目录之外。示例使用与客户端内置公钥匹配的密钥路径。
+
+```sh
+python3 scripts/sign-preview.py v0.3.5-preview.3 '新增电视版、首次无障碍引导和更新提示。' --key "$SCREENWEAVE_UPDATE_KEY"
+```
+
+将生成的 `updates/preview.json` 提交到主分支。它包含源码包的哈希，故不放进该源码压缩包。预览附件包括两份 Windows 包、两份安卓包、`ScreenWeave-Source.zip` 和只覆盖这五项的 `SHA256SUMS.txt`。确认发布附件和签名清单一致，任何文件重建后都要重新校验和签名。密钥、用户配置、设备身份与本地构建目录均不得上传。
 
 ## macOS 更新身份
 
@@ -141,6 +157,8 @@ macOS 通过 [Finder Sync](https://developer.apple.com/library/archive/documenta
 
 - 运行 `cargo test --locked --lib transfer` 和 `cargo test --locked --test mesh -- file_ folder_ held_buttons`。检查清单、相对路径、长度、取消、同名处理和按键释放。
 - 设置测试主机 `SW_WINDOWS_HOST` 和独立目录 `SW_REMOTE_DIR`，构建两端原生库后运行 `python3 tests/mac_windows.py --inbox-load`。两个方向各传 256 MiB 并模拟 100 次穿屏确认，另校验 140 个文件的目录、重复选择、空目录和修改时间。测试不安装全局监听，不使用真实桌面剪贴板。
+- 设置 `SW_AVD`、`SW_ADB` 和 `SW_TEST_LIB` 指向专用模拟器、adb 和隔离的 Mac 原生库。全新安装手机或电视版后运行 `python3 tests/android_welcome.py`，检查首次授权入口、未授权返回和再次进入系统设置。测试本身不会授权。
+- 在专用 Android 7/8 模拟器中启用测试无障碍服务并返回电视配对页，运行 `python3 tests/android_tv.py`。该测试通过模拟器 UDP 转发完成电脑发起的配对和穿屏，要求模拟器使用以太网接口。带模拟 Wi-Fi 的旧镜像可加 `-feature -Wifi` 启动。使用独立模拟器，勿在个人设备上运行。
 - 运行 `python3 tests/android_files.py` 需要名为 SWFilesQA 的空白 Android 36 模拟器，1440 × 900、200 dpi、英文系统，安装同版 APK 后停在欢迎页。设置 `SW_AVD`、`SW_ADB` 和 `SW_TEST_LIB` 指向该模拟器、adb 和隔离的 Mac 原生库。测试只使用模拟器的 Documents 测试目录，不申请无障碍权限。
 
 ## 助手与恢复测试

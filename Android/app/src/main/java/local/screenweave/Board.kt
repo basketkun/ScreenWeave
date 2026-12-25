@@ -16,6 +16,7 @@ internal class Board(private val service:DeskService){
     private val clipboard=service.getSystemService(ClipboardManager::class.java)
     private val marker="local.screenweave.origin"
     private var version=0
+    private fun timestamp(d:ClipDescription?):Long?=if(Build.VERSION.SDK_INT>=26)d?.timestamp else null
     private data class ImageStart(val id:String,val peer:String,val epoch:String,val focused:Boolean,val stamp:Long?,val sensitive:Boolean)
     private var incomingImage:ImageStart?=null
     private fun description()=if(Hub.focused)runCatching{clipboard.primaryClipDescription}.getOrNull() else null
@@ -23,7 +24,7 @@ internal class Board(private val service:DeskService){
     fun beginImage(e:J){
         version++
         val d=description()
-        incomingImage=ImageStart(e.str("id"),e.str("from"),e.str("epoch"),Hub.focused,d?.timestamp,sensitive(d))
+        incomingImage=ImageStart(e.str("id"),e.str("from"),e.str("epoch"),Hub.focused,timestamp(d),sensitive(d))
     }
     fun offerFiles(){version++;incomingImage=null}
     private var deferredRead:J?=null
@@ -62,7 +63,7 @@ internal class Board(private val service:DeskService){
     fun inbox():String=preferences.getString("folder",null)?:""
     fun setInbox(uri:Uri){preferences.edit().putString("folder",uri.toString()).apply();Hub.note("已更新接收文件夹")}
     fun confirmFile(e:J){
-        val stamp=if(Hub.focused)runCatching{clipboard.primaryClipDescription?.timestamp}.getOrNull() else null
+        val stamp=if(Hub.focused)runCatching{timestamp(clipboard.primaryClipDescription)}.getOrNull() else null
         Hub.action("confirm_file","id" to e.str("id"),"stamp" to stamp)
         if(stamp==null)Hub.note("系统仅允许前台确认剪贴板。请保持屏间打开后重新发送，或使用文件传输。")
     }
@@ -86,24 +87,33 @@ internal class Board(private val service:DeskService){
             val desc=clipboard.primaryClipDescription?:run{if(manual)Hub.note("当前剪贴板为空或系统不允许读取");return}
             if(desc.extras?.getBoolean("android.content.extra.IS_SENSITIVE",false)==true ||
                 (Build.VERSION.SDK_INT>=33 && desc.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE,false)==true)){if(manual)Hub.note("已跳过系统标记的敏感内容");return}
-            if(!manual&&(desc.extras?.getBoolean(marker,false)==true||desc.timestamp<=enabledAt||exported[e.str("to")]==desc.timestamp))return
+            val stamp=timestamp(desc)
+            if(!manual&&(stamp==null||desc.extras?.getBoolean(marker,false)==true||stamp<=enabledAt||exported[e.str("to")]==stamp))return
             val allow=e.strings("allow")
             if(!manual&&"text" !in allow&&!desc.hasMimeType("image/*")&&!desc.hasMimeType("application/*")&&!desc.hasMimeType("text/uri-list"))return
             val clip=clipboard.primaryClip?:return
             val uris=(0 until clip.itemCount).mapNotNull{clip.getItemAt(it).uri}.filter{it.scheme=="content"}
             if(uris.isNotEmpty()){
                 val type=if(uris.size==1&&desc.hasMimeType("image/*"))"image"else"files"
-                if(type in allow){exported[e.str("to")]=desc.timestamp;stage(e.str("to"),uris,type,e.str("epoch"),manual,desc.timestamp)}
+                if(type in allow){if(stamp!=null)exported[e.str("to")]=stamp;stage(e.str("to"),uris,type,e.str("epoch"),manual,stamp)}
                 else if(manual)Hub.note("对方没有允许此类内容")
             }else if("text" in allow){
                 val text=clip.getItemAt(0).text?.toString()?:return
-                exported[e.str("to")]=desc.timestamp
+                if(stamp!=null)exported[e.str("to")]=stamp
                 Hub.action("share","to" to e.str("to"),"manual" to manual,"type" to "text","text" to text,"epoch" to e.str("epoch"))
             }
         }catch(_:Exception){if(manual)Hub.note("系统未允许读取这项内容")}
     }
     fun receive(e:J){
         val image=e.str("kind")=="clip_image"
+        // Without timestamps an asynchronous clipboard delivery cannot safely
+        // distinguish a newer local copy. Keep explicit file transfer available.
+        if(Build.VERSION.SDK_INT<26){
+            if(image)File(e.str("path")).delete()
+            incomingImage=null
+            Hub.note("当前系统不支持自动剪贴板同步，可使用文件传输")
+            return
+        }
         val file=if(image)File(e.str("path")) else null
         val earlier=incomingImage
         if(image&&(earlier==null||earlier.id!=e.str("id")||earlier.peer!=e.str("from")||earlier.epoch!=e.str("epoch"))){
@@ -116,7 +126,7 @@ internal class Board(private val service:DeskService){
             file?.delete();Hub.note("已保留本机的受保护内容");return
         }
         val focused=if(image)earlier!!.focused else Hub.focused
-        val start=if(image)earlier!!.stamp else desc?.timestamp
+        val start=if(image)earlier!!.stamp else timestamp(desc)
         Hub.main.postDelayed({
             var published=false
             try{
@@ -124,7 +134,7 @@ internal class Board(private val service:DeskService){
                 if(service!==Hub.active||version!=rev||cfg.bool("screen_off")||!cfg.bool("active")||cfg.map().str("epoch")!=e.str("epoch")||!cfg.prefs().bool("clipboard"))return@postDelayed
                 if(!cfg.rows("devices").any{it.str("id")==e.str("from")&&it.bool("ready")})return@postDelayed
                 val current=description()
-                if(focused!=Hub.focused||focused&&(current?.timestamp!=start||sensitive(current))){Hub.note("已保留刚复制的本机内容");return@postDelayed}
+                if(focused!=Hub.focused||focused&&(timestamp(current)!=start||sensitive(current))){Hub.note("已保留刚复制的本机内容");return@postDelayed}
                 val data=if(file!=null){
                     if(!cfg.prefs().bool("image"))return@postDelayed
                     val uri=FileProvider.getUriForFile(service,"local.screenweave.files",file)
@@ -205,8 +215,10 @@ internal class Board(private val service:DeskService){
                             if(opts.outMimeType=="image/png"){
                                 out.write(data)
                             }else{
-                                val src=android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(data))
-                                val bitmap=android.graphics.ImageDecoder.decodeBitmap(src){decoder,_,_->decoder.allocator=android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE}
+                                val bitmap=if(Build.VERSION.SDK_INT>=28){
+                                    val src=android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(data))
+                                    android.graphics.ImageDecoder.decodeBitmap(src){decoder,_,_->decoder.allocator=android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE}
+                                }else requireNotNull(android.graphics.BitmapFactory.decodeByteArray(data,0,data.size))
                                 try{check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out))}finally{bitmap.recycle()}
                             }
                         }

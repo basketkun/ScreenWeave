@@ -18,6 +18,7 @@ mod pairing;
 mod profiles;
 pub mod state;
 pub mod transfer;
+mod updates;
 
 pub mod engine;
 pub mod ffi;
