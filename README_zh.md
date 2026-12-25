@@ -7,14 +7,14 @@
 所有连接都在局域网内由设备之间直接完成，全程加密。**无需注册账号，不经过云端，Android 免 Root，基于 Apache-2.0 免费开源。**
 
 <p align="center">
-  <a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview"><img alt="版本：v0.3.5-preview" src="https://img.shields.io/badge/release-v0.3.5--preview-2ea44f"></a>
+  <a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.2"><img alt="版本：v0.3.5-preview.2" src="https://img.shields.io/badge/release-v0.3.5--preview.2-2ea44f"></a>
   <a href="LICENSE"><img alt="许可证：Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <img alt="平台：Windows、macOS、Android" src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Android-informational">
   <img alt="核心：Rust" src="https://img.shields.io/badge/core-Rust-dea584">
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview">⬇ 下载 0.3.5 预览版</a></b> ·
+  <b><a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.2">⬇ 下载 0.3.5 预览版 2</a></b> ·
   <a href="README.md">English</a> ·
   <a href="#为什么选择屏间">为什么选择屏间</a> ·
   <a href="#功能">功能</a> ·
@@ -27,7 +27,7 @@
 
 ![屏间的屏幕排列：两块 Windows 屏幕分居 Mac 左右，Android 平板位于上方](docs/previews/desktop.png)
 
-> **当前状态：0.3.5 预览版。** Windows 和 Android 安装包未做正式签名（Android 使用开发证书），macOS 在本预览中以源码形式提供。欢迎反馈问题。
+> **0.3.5 预览版 2**　Windows 版自带 .NET，下载后直接安装或解压运行。Windows 安装包未签名，Android 使用开发证书，macOS 提供源码。欢迎反馈问题。
 
 ## 为什么选择屏间
 
@@ -44,7 +44,7 @@
 
 - **三平台键鼠共享。** 用一套实体键鼠控制 Windows、macOS 和 Android 设备，键盘跟随鼠标切换。
 - **按显示器独立排列。** 每块显示器单独摆放，即使两块显示器属于同一台电脑。例如可以把 Mac 放在同一台 Windows 电脑的两块屏幕之间。每个键鼠来源可保存多套排列方案。
-- **Android 免 Root。** 安卓端使用系统无障碍服务和指针捕获，文字输入使用 Android 13 的输入连接。无需 Root，也不安装额外输入法。
+- **Android 免 Root。** 鼠标移到安卓后，点选文本框就能用电脑键盘打字。兼容模式自动生效，无需安装额外输入法。
 - **剪贴板共享。** 首次长期配对后默认共享文字和图片，可关闭。剪贴板文件同步需单独授权。
 - **发送文件和文件夹。** 在资源管理器或访达中右键文件或整个文件夹，发送到已配对设备。默认由接收方逐次确认，也可开启自动接收。保留子目录和空文件夹，发送端保留原件，重名另存。
 - **加密的局域网连接。** 通过一次性四位码配对，使用 QUIC 双向 TLS 1.3 通信。未配对设备不能发送操作。
@@ -57,9 +57,9 @@
 
 | 平台 | 要求 | 说明 |
 | --- | --- | --- |
-| Windows | Windows x64，[.NET 8 桌面运行时](https://dotnet.microsoft.com/download/dotnet/8.0) | 安装版或便携 ZIP。未做 Authenticode 签名。 |
+| Windows | Windows x64 | 运行安装程序，或完整解压便携 ZIP。无需另外下载或配置 .NET。未做 Authenticode 签名。 |
 | macOS | macOS 14 及以上，Apple Silicon | 本预览提供源码构建。接收键鼠需辅助功能权限；Mac 作为键鼠来源时需输入监控权限。 |
-| Android | Android 9 及以上，ARM64 | 开启屏间无障碍服务。文字输入需要 Android 13 及以上以及兼容的输入框。 |
+| Android | Android 9 及以上，ARM64 | 开启屏间无障碍服务。支持可编辑的普通文本框。受保护的字段和部分自绘控件可能不接受输入。 |
 
 ## 快速上手
 

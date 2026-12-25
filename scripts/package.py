@@ -91,12 +91,25 @@ for name in (n for n in targets if n!=setup):
                 previous=os.environ.get('MAC_PREVIOUS_APP')
                 subprocess.run(['bash','scripts/check-mac-update.sh',str(app)]+([previous] if previous else []),check=True)
         if name==windows:
-            if set(zipped.namelist())!={'THIRD-PARTY-LICENSES.txt','screenweave.dll','ScreenWeave.Desktop.dll','ScreenWeave.Desktop.exe',
+            if set(zipped.namelist())!={'DOTNET-NOTICES.txt','THIRD-PARTY-LICENSES.txt','screenweave.dll','ScreenWeave.Desktop.dll','ScreenWeave.Desktop.exe',
                     'ScreenWeave.Bluetooth.exe','ScreenWeave.Desktop.runtimeconfig.json','ScreenWeave.Desktop.deps.json'}:
                 raise ValueError('Unexpected Windows payload')
             libraries=json.loads(zipped.read('ScreenWeave.Desktop.deps.json'))['libraries']
             if 'ScreenWeave.Desktop/'+version not in libraries:
                 raise ValueError('Windows version mismatch')
+            cfg=json.loads(zipped.read('ScreenWeave.Desktop.runtimeconfig.json'))['runtimeOptions']
+            fx={f['name']: f['version'] for f in cfg.get('includedFrameworks', [])}
+            desktop=fx.get('Microsoft.WindowsDesktop.App','')
+            if ('framework' in cfg or 'frameworks' in cfg or cfg.get('tfm')!='net10.0'
+                    or not re.fullmatch(r'10\.0\.\d+',desktop)
+                    or fx.get('Microsoft.NETCore.App')!=desktop
+                    or any(f'runtimepack.{f}.Runtime.win-x64/{desktop}' not in libraries
+                           for f in ('Microsoft.NETCore.App','Microsoft.WindowsDesktop.App'))):
+                raise ValueError('Expected self-contained Windows x64 desktop runtime')
+            notices=zipped.read('DOTNET-NOTICES.txt').decode('utf-8-sig')
+            if not all(phrase in notices for phrase in (f'Microsoft.WindowsDesktop.App {desktop} / win-x64',
+                         f'Microsoft.NETCore.App {desktop} / win-x64','MIT License','.NET Runtime uses third-party')):
+                raise ValueError('Missing or stale .NET license notices')
         if name==android and not {'AndroidManifest.xml','classes.dex','lib/arm64-v8a/libscreenweave.so'}.issubset(members):
             raise ValueError('Missing Android app or engine')
 if (d/windows).read_bytes() not in (d/setup).read_bytes():
@@ -123,8 +136,8 @@ mac_step = ('本次预览提供 macOS 源码。解压 ScreenWeave-Source.zip 后
 
 ## 选好要安装的文件
 
-- **Windows x64**　先安装 [.NET 8 桌面运行时](https://dotnet.microsoft.com/download/dotnet/8.0)。使用 ScreenWeave-Setup.exe，或完整解压便携包后运行 ScreenWeave.Desktop.exe。两种方式选一种。
-- **Android 9+ · ARM64**　安装 ScreenWeave-Android-arm64.apk。打开屏间，按提示开启无障碍服务。更新时若系统提示签名冲突，请保留原应用与配对信息。
+- **Windows x64**　安装包和便携包均自带 .NET，无需单独下载安装。推荐直接运行 ScreenWeave-Setup.exe。使用便携版时，将 ZIP 完整解压到新目录，再打开 ScreenWeave.Desktop.exe。
+- **Android 9+ · ARM64**　安装 ScreenWeave-Android-arm64.apk。打开屏间，按提示开启无障碍服务。让鼠标移到安卓，点选普通文本框后直接打字。更新时若系统提示签名冲突，请保留原应用与配对信息。
 - **Apple Silicon Mac · macOS 14+**　{mac_step}
 
 安装前核对下载来源和 SHA256SUMS.txt。Windows 包未做 Authenticode 签名，安卓使用开发证书。用 PowerShell 运行 `Get-FileHash .\\ScreenWeave-Setup.exe -Algorithm SHA256` 可查看安装包摘要。下载其他文件时换成对应文件名。

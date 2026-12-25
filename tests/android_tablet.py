@@ -20,7 +20,7 @@ def verify_emulator():
     assert 'local.screenweave' in shell("dumpsys activity activities |grep ResumedActivity |head -1")
 def tree():
     for _ in range(4):
-        xml=shell('f=$(mktemp /data/local/tmp/sw-ui.XXXXXX) || exit 1; uiautomator dump "$f" >/dev/null 2>&1; if test -s "$f"; then cat "$f"; fi; unlink "$f"')
+        xml=shell('f=$(mktemp /data/local/tmp/sw-ui.XXXXXX) || exit 1; uiautomator dump "$f" >/dev/null 2>&1; if test -s "$f"; then cat "$f"; fi; rm -f "$f"')
         try:
             nodes=list(ET.fromstring(xml).iter('node'))
             if nodes:return nodes
@@ -43,6 +43,15 @@ def click(text,nodes=None):
 def screenshot(tag):
     folder=ROOT/'.build/preview';folder.mkdir(exist_ok=True,parents=True)
     (folder/('avd-'+tag+'.png')).write_bytes(adb('exec-out','screencap','-p'))
+def submit_field(text,items):
+    # On Android 9 the blinking cursor can prevent uiautomator from going idle.
+    # The software keyboard is closed and the form is back at its original size.
+    if shell('getprop ro.build.version.sdk')=='28':
+        shell('input keyevent KEYCODE_TAB')
+        time.sleep(.2)
+        click(text,items)
+    else:
+        click(text)
 def complete_pair(p,pending,items):
     assert pending['os']=='Android'
     if pending.get('quick') and any(n.get('text')=='配对' for n in items):
@@ -58,7 +67,7 @@ def complete_pair(p,pending,items):
             time.sleep(.35)
             if 'mInputShown=true' in shell('dumpsys input_method | grep mInputShown'):
                 shell('input keyevent 4');time.sleep(.4)
-            click('配对')
+            submit_field('配对',items)
             wait(p,lambda v: not v['pair_pin'] and any(d['id']==pending['id'] for d in v['devices']),'one-use PIN acceptance')
             print('PASS four-digit pairing and PIN invalidation',flush=True)
             return
@@ -79,7 +88,7 @@ def pair(p,peer):
     time.sleep(.3)
     if 'mInputShown=true' in shell('dumpsys input_method | grep mInputShown'):
         shell('input keyevent 4')
-    click('按地址连接')
+    submit_field('按地址连接',items)
     pending=wait(p,lambda v:len(v['pending'])==1,'Android QUIC request')['pending'][0]
     assert pending['name']==shell('getprop ro.product.model')
     complete_pair(p,pending,tree())

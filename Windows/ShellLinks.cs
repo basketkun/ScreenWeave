@@ -1,4 +1,4 @@
-// Shared by the .NET 8 desktop and the .NET Framework per-user installer.
+// Shared by the .NET desktop and the .NET Framework per-user installer.
 // Keep this file compatible with the Windows-supplied C# compiler.
 using System;
 using System.IO;

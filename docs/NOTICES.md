@@ -1,6 +1,6 @@
 # 第三方组件与授权
 
-Rust 依赖取自 Cargo.lock 的完整解析结果，包括构建、测试及其他目标使用的包。Android 列表来自 releaseRuntimeClasspath。平台 SDK 和 .NET Desktop Runtime 由各自发行方提供。
+Rust 依赖取自 Cargo.lock 的完整解析结果，包括构建、测试及其他目标使用的包。Android 列表来自 releaseRuntimeClasspath。Windows x64 发行包内置 Microsoft .NET 10 桌面运行时，运行时许可和第三方声明见包内的 DOTNET-NOTICES.txt。
 
 ## LocalSend
 

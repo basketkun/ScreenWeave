@@ -18,6 +18,7 @@ Android/app/src/main/java/local/screenweave/DeskService.kt
 Android/app/src/main/java/local/screenweave/DocumentBatch.kt
 Android/app/src/main/java/local/screenweave/FastDocumentFile.kt
 Android/app/src/main/java/local/screenweave/InputService.kt
+Android/app/src/main/java/local/screenweave/KeyboardText.kt
 Android/app/src/main/java/local/screenweave/Keys.kt
 Android/app/src/main/java/local/screenweave/MainActivity.kt
 Android/app/src/main/java/local/screenweave/MapView.kt
@@ -39,6 +40,7 @@ Android/app/src/main/res/drawable/ic_status.xml
 Android/app/src/main/res/values/strings.xml
 Android/app/src/main/res/xml/file_paths.xml
 Android/app/src/main/res/xml/input_accessibility.xml
+Android/app/src/test/java/local/screenweave/KeyboardTextTest.kt
 Android/app/src/test/java/local/screenweave/PointerRecoveryTest.kt
 Android/app/src/test/java/local/screenweave/WakeDiscoveryTest.kt
 Android/build.gradle.kts

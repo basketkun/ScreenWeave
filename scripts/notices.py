@@ -9,7 +9,7 @@ for group,artifact,version,selected in re.findall(r'([\w.-]+):([\w.-]+):([0-9][\
     names.add(group+':'+artifact+':'+(selected or version))
 assert names
 doc=['# 第三方组件与授权','',
-     'Rust 依赖取自 Cargo.lock 的完整解析结果，包括构建、测试及其他目标使用的包。Android 列表来自 releaseRuntimeClasspath。平台 SDK 和 .NET Desktop Runtime 由各自发行方提供。',
+     'Rust 依赖取自 Cargo.lock 的完整解析结果，包括构建、测试及其他目标使用的包。Android 列表来自 releaseRuntimeClasspath。Windows x64 发行包内置 Microsoft .NET 10 桌面运行时，运行时许可和第三方声明见包内的 DOTNET-NOTICES.txt。',
      '','## Rust','','| 包 | 版本 | 清单声明 |','| --- | --- | --- |']
 localsend='https://github.com/localsend/localsend/tree/c9c3e3fc01fbf96a835838b067a30f51787344bc/packages/core/src'
 doc[4:4]=['## LocalSend','',f'屏间采用 [LocalSend 的 Rust 文件传输代码]({localsend})，遵循 Apache-2.0。原样保留跨平台文件名规则，复用文件描述和时间信息结构，将分块读写适配到已打开的文件和现有配对连接。Android 的目录查询与文件描述符读写改编自 [LocalSend Android](https://github.com/localsend/localsend/tree/c9c3e3fc01fbf96a835838b067a30f51787344bc/app/android/app/src/main/kotlin/org/localsend/localsend_app)。修改说明在源码的 `core/src/transfer/localsend/mod.rs`、`FastDocumentFile.kt` 和 `DocumentBatch.kt`，许可全文随安装包和源码提供。','']

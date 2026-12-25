@@ -24,7 +24,7 @@ Rust 核心在 `core/src`。桌面与 Android 共用显示器几何、角色、�
 
 每块屏幕使用设备 ID 与系统标识组成的键。Windows 调用 QueryDisplayConfig、GetMonitorInfo 和 DPI API，macOS 结合 Core Graphics 和 NSScreen，Android 注册 DisplayManager 的变化通知。[Windows 显示路径](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-querydisplayconfig)和 [Android 外接显示器](https://developer.android.com/develop/ui/compose/layouts/adaptive/support-connected-displays)在系统与设备之间存在差异。同型号无法确定时提示核对编号。Windows 在显示路径可用时，使用 [SetupAPI 读取显示器设备信息](https://learn.microsoft.com/en-us/windows/win32/api/setupapi/nf-setupapi-setupdiopendevregkey)，优先使用校验通过且可区分的 EDID 序列号生成标识。缺失时退回连接路径，原始序列号不进入网络消息。Mac 优先使用系统 UUID，遇到重复时另加当前屏幕编号。安卓将 [产品信息](https://developer.android.com/reference/android/view/Display#getDeviceProductInfo()) 或名称与支持的分辨率结合，同一组里重名的面板另以运行时编号区分。换接口、驱动或接入同型号设备后，仍应核对实际位置。Android 16 的 36.1 版接口起，在系统提供有效[显示拓扑](https://developer.android.com/reference/android/hardware/display/DisplayManager#getDisplayTopology())时，按鼠标可达性区分可操作的屏幕，并按拓扑与像素密度定位。较旧系统及厂商未返回有效拓扑时，外接屏先按独立屏幕排列，可以在安卓本机的共享设置中修正扩展或镜像状态。
 
-主设备发出带版本的布局。从端也要独立确认主设备在线。来源与接收端必须互相信任。指针按相交边第一次碰撞处理，单次大位移不跳过中间设备。按键和鼠标点击走有序流。滚动、侧键、失焦释放和紧急暂停由原生层处理。安卓使用[指针捕获](https://developer.android.com/develop/ui/views/touch-and-input/gestures/movement#pointer-capture)、无障碍手势和 [Android 13 输入连接](https://developer.android.com/reference/android/accessibilityservice/InputMethod.AccessibilityInputConnection)。不依赖 Root，不安装另一套系统输入法。
+主设备发出带版本的布局。从端也要独立确认主设备在线。来源与接收端必须互相信任。指针按相交边第一次碰撞处理，单次大位移不跳过中间设备。按键和鼠标点击走有序流。滚动、侧键、失焦释放和紧急暂停由原生层处理。安卓使用[指针捕获](https://developer.android.com/develop/ui/views/touch-and-input/gestures/movement#pointer-capture)、无障碍手势和 [Android 13 输入连接](https://developer.android.com/reference/android/accessibilityservice/InputMethod.AccessibilityInputConnection)。输入连接优先通过 `commitText` 提交字符，导航键和组合键保留按键事件。缺少输入连接时，可用 [ACTION_SET_TEXT](https://developer.android.com/reference/android/view/accessibility/AccessibilityNodeInfo#ACTION_SET_TEXT) 在本机更新当前普通编辑框。该兼容路径只在目标屏幕上依据实时光标位置编辑，需要读取该输入框的现有文本，最长 16,384 个 UTF-16 单元。原文本不会被缓存、写入日志、复制到剪贴板或发回来源电脑。锁屏、密码和敏感字段禁止使用此路径。不依赖 Root，不安装另一套系统输入法。
 
 ## 连接与控制
 
@@ -57,7 +57,7 @@ Rust 核心在 `core/src`。桌面与 Android 共用显示器几何、角色、�
 
 ## 工具链
 
-验证环境为 Apple Silicon、Swift 命令行工具、Rust 1.100、LLVM-MinGW 的 gnullvm 目标、Android NDK r27d、JDK 21、Android SDK 37.1 和 build-tools 36.0.0。Android 采用 Gradle 9.9.1、AGP 9.5.1、Kotlin 2.4.21 和 Compose。Windows 编译需要 .NET 8 或兼容 SDK、Windows Desktop Runtime 和 .NET Framework 4.x 的 csc。Android 的开发签名由 Gradle 本地生成，换电脑构建时新签名不能覆盖已安装的旧签名。
+验证环境为 Apple Silicon、Swift 命令行工具、Rust 1.100、LLVM-MinGW 的 gnullvm 目标、Android NDK r27d、JDK 21、Android SDK 37.1 和 build-tools 36.0.0。Android 采用 Gradle 9.9.1、AGP 9.5.1、Kotlin 2.4.21 和 Compose。Windows 编译使用 .NET 10 SDK、Windows SDK 元数据和 Windows 自带的 .NET Framework 4.x 编译器。面向用户的安装版及便携版内置 .NET 10 桌面运行时。Android 的开发签名由 Gradle 本地生成，换电脑构建时新签名不能覆盖已安装的旧签名。
 
 在源码根目录构建。先准备目标平台所需编译器。Mac 脚本默认查找 `.build/toolchain/mingw/bin` 和 `.build/toolchain/android-ndk-r27d`。已有 MinGW 可放入 PATH，NDK 可用 `ANDROID_NDK_HOME` 指定。首次构建需联网获取 Cargo 和 Gradle 依赖。
 
@@ -78,6 +78,8 @@ mkdir -p Android/app/src/main/jniLibs/arm64-v8a
 cp target/aarch64-linux-android/release/libscreenweave.so Android/app/src/main/jniLibs/arm64-v8a/
 (cd Android && ./gradlew :app:assembleRelease)
 ```
+
+Windows 发布脚本使用微软的[自包含单文件发布](https://learn.microsoft.com/dotnet/core/deploying/single-file/overview)，目标为 `win-x64`，启用压缩，保留 WPF 所需程序集。首次启动由 .NET 提取原生库。构建脚本以隔离环境运行自检，检查宿主使用内置解析器，并在安装包解压后重新验证。受管试用版继续验证原有六个程序文件，运行时许可随版本存放。更新运行时安全补丁时使用已修补的 .NET 10 SDK 重新发布。
 
 把 Windows 目录和脚本按原相对路径放到 Windows 构建机，在 PowerShell 中运行 `./scripts/build-Windows.ps1`。安卓也可在 Windows 端运行 `./scripts/build-Android.ps1`。若有自己的 SSH 构建机，可选用 `SW_WINDOWS_HOST=<别名> scripts/remote-build.sh Windows` 和相应的 Android 命令。它们只上传相应的项目和原生库，在构建用户的临时目录打包。源码不含开发者的 SDK、证书、设备身份和 SSH 配置。
 

@@ -17,22 +17,29 @@ class Setup {
     const string Exe="ScreenWeave.Desktop.exe";
     const string Name="屏间 · ScreenWeave";
     static string PayloadDir {get{return Path.Combine(Base,"app");}}
-    static bool ReadOnlyTest;
-    static bool ExistsRuntime(){
-        var root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"dotnet","shared","Microsoft.WindowsDesktop.App");
-        return Directory.Exists(root)&&Directory.GetDirectories(root,"8.*").Length>0;
+    static bool ReadOnlyTest=false;
+    static readonly string[] Files={Exe,"screenweave.dll","ScreenWeave.Bluetooth.exe",
+        "ScreenWeave.Desktop.dll","ScreenWeave.Desktop.runtimeconfig.json","ScreenWeave.Desktop.deps.json",
+        "THIRD-PARTY-LICENSES.txt","DOTNET-NOTICES.txt"};
+    static void ExtractRemover(string path){
+        using(var resource=Assembly.GetExecutingAssembly().GetManifestResourceStream("remove.exe"))
+        using(var target=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+            if(resource==null||resource.Length>1024*1024)throw new InvalidDataException("卸载程序无效。");
+            resource.CopyTo(target);
+        }
     }
     static bool Running(){return Process.GetProcessesByName("ScreenWeave.Desktop").Any();}
     static void Unpack(string stage){
         Directory.CreateDirectory(stage);
         using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("bundle.zip"))
         using(var zip=new ZipArchive(stream,ZipArchiveMode.Read)){
+            var remaining=new HashSet<string>(Files,StringComparer.Ordinal);
             foreach(var e in zip.Entries){
-                if(e.Name!=e.FullName||String.IsNullOrWhiteSpace(e.Name)||e.Name.IndexOfAny(Path.GetInvalidFileNameChars())!=-1)throw new InvalidDataException("安装包包含无效路径。");
-                e.ExtractToFile(Path.Combine(stage,e.Name));
+                if(!remaining.Remove(e.FullName)||e.Length==0)throw new InvalidDataException("安装包包含无效文件。");
+                e.ExtractToFile(Path.Combine(stage,e.FullName));
             }
+            if(remaining.Count!=0)throw new InvalidDataException("安装包不完整。");
         }
-        if(!File.Exists(Path.Combine(stage,Exe))||!File.Exists(Path.Combine(stage,"screenweave.dll")))throw new InvalidDataException("安装包不完整。");
     }
     static string SendLink(){
         string dir=ShellLinks.SendFolder();
@@ -63,26 +70,24 @@ class Setup {
             throw new InvalidDataException();
     }
     static void Install(){
-        if(!ExistsRuntime()){
-            if(MessageBox.Show("需要 Microsoft 已发布的 .NET 8 桌面运行时（x64）。打开官方下载页面？",Name,MessageBoxButtons.YesNo,MessageBoxIcon.Information)==DialogResult.Yes)
-                Process.Start("https://dotnet.microsoft.com/download/dotnet/8.0");
-            return;
-        }
         if(Running())throw new InvalidOperationException("请先在托盘退出屏间，然后重新安装。");
         if(MessageBox.Show("为当前用户安装屏间并在右键「发送到」中显示在线设备？\r\n\r\n"+Base+"\r\n\r\n不会修改已有键鼠工具、开机启动或防火墙。",Name,MessageBoxButtons.OKCancel,MessageBoxIcon.Question)!=DialogResult.OK)return;
         var stage=Path.Combine(Base,"stage-"+Guid.NewGuid().ToString("N"));
         var backup=Path.Combine(Base,"previous-"+Guid.NewGuid().ToString("N"));
         var exe=Path.Combine(PayloadDir,Exe);
+        var remover=Path.Combine(Base,"remove-"+Guid.NewGuid().ToString("N")+".exe");
         bool backed=false,moved=false;
         try{
             Unpack(stage);
+            ExtractRemover(remover);
             if(Directory.Exists(PayloadDir)){
                 if(!File.Exists(exe))throw new InvalidOperationException("安装目录已有其他内容，请先检查。");
                 Directory.Move(PayloadDir,backup);backed=true;
             }
             Directory.Move(stage,PayloadDir);moved=true;
             var self=Path.Combine(Base,"Remove.exe");
-            File.Copy(Assembly.GetExecutingAssembly().Location,self,true);
+            if(File.Exists(self))File.Replace(remover,self,null);
+            else File.Move(remover,self);
             ShellLinks.Shortcut(Start,exe,"");
             using(var key=Registry.CurrentUser.CreateSubKey(UninstallKey)){
                 key.SetValue("DisplayName",Name);key.SetValue("DisplayVersion","0.3.5");
@@ -92,7 +97,7 @@ class Setup {
         }catch{
             if(moved&&Directory.Exists(PayloadDir))Directory.Move(PayloadDir,stage);
             if(backed)Directory.Move(backup,PayloadDir);throw;
-        }finally{if(Directory.Exists(stage))Directory.Delete(stage,true);}
+        }finally{File.Delete(remover);if(Directory.Exists(stage))Directory.Delete(stage,true);}
         if(backed)try{Directory.Delete(backup,true);}catch{}
         bool integrated=SendTo(SendLink(),exe,true);
         if(MessageBox.Show(integrated?"安装完成。现在打开屏间？":"安装完成。右键「发送到」快捷方式未能添加，仍可在屏间中发送。现在打开屏间？",Name,MessageBoxButtons.YesNo,MessageBoxIcon.Information)==DialogResult.Yes)Process.Start(exe);
@@ -102,10 +107,7 @@ class Setup {
         if(MessageBox.Show("卸载当前用户的屏间？已接收文件和配对设置会保留。",Name,MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
         try{ShellLinks.Sync(ShellLinks.SendFolder(),Path.Combine(PayloadDir,Exe),new Dictionary<string,string>(),false);}catch{}
         // Delete only files that this installer shipped.
-        using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("bundle.zip"))
-        using(var zip=new ZipArchive(stream,ZipArchiveMode.Read)){
-            foreach(var e in zip.Entries)if(e.Name==e.FullName)File.Delete(Path.Combine(PayloadDir,e.Name));
-        }
+        foreach(var file in Files)File.Delete(Path.Combine(PayloadDir,file));
         if(Directory.Exists(PayloadDir)&&!Directory.EnumerateFileSystemEntries(PayloadDir).Any())Directory.Delete(PayloadDir);
         File.Delete(Start);Registry.CurrentUser.DeleteSubKeyTree(UninstallKey,false);
         var temp=Path.Combine(Path.GetTempPath(),"ScreenWeave-uninstalled-"+Guid.NewGuid().ToString("N")+".exe");
@@ -116,12 +118,29 @@ class Setup {
     }
     [STAThread]static int Main(string[] args){
         try{
+#if REMOVE_ONLY
+            Remove();
+#else
             ReadOnlyTest=args.Length>0&&args[0]=="/verify";
             if(ReadOnlyTest){
                 var p=Path.Combine(Path.GetTempPath(),"sw-verify-"+Guid.NewGuid().ToString("N"));
-                try{Unpack(p);VerifyLinks(p);return ExistsRuntime()?0:3;}finally{if(Directory.Exists(p))Directory.Delete(p,true);}
+                try{
+                    Unpack(p);
+                    ExtractRemover(Path.Combine(p,"Remove.exe"));
+                    VerifyLinks(p);
+                    var log=Path.Combine(p,"self-test.json");
+                    var start=new ProcessStartInfo(Path.Combine(p,Exe),"--self-test \""+log+"\"");
+                    start.UseShellExecute=false;
+                    start.EnvironmentVariables["DOTNET_ROOT"]=start.EnvironmentVariables["DOTNET_ROOT_X64"]=Path.Combine(p,"empty");
+                    start.EnvironmentVariables["DOTNET_MULTILEVEL_LOOKUP"]="0";
+                    start.EnvironmentVariables["DOTNET_DISABLE_GUI_ERRORS"]="1";
+                    using(var proc=Process.Start(start)){
+                        return proc.WaitForExit(30000)&&proc.ExitCode==0&&File.Exists(log)?0:3;
+                    }
+                }finally{if(Directory.Exists(p))Directory.Delete(p,true);}
             }
             if(args.Length>0&&args[0]=="/uninstall")Remove();else Install();
+#endif
             return 0;
         }catch(Exception e){if(!ReadOnlyTest)MessageBox.Show(e.Message,Name,MessageBoxButtons.OK,MessageBoxIcon.Warning);return 1;}
     }

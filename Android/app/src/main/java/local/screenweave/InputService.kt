@@ -61,7 +61,7 @@ class InputService:AccessibilityService(){
     private var lastWarning=0L
     private var armAt=0L
     private var nextDraw=false
-    private var lastKey=0
+    private val sentKeys=mutableSetOf<Int>()
     override fun onServiceConnected(){
         super.onServiceConnected()
         touch=TouchStream(this,main,::warn){canReceive&&power.isInteractive&&!lockedNow()}
@@ -414,9 +414,6 @@ class InputService:AccessibilityService(){
     private fun injectKey(hid:Int,down:Boolean,adapt:Boolean){
         val code=if(adapt&&(hid==227||hid==231))KeyEvent.KEYCODE_CTRL_LEFT else hidToAndroid[hid]?:return
         if(code==KeyEvent.KEYCODE_ESCAPE){if(down)performGlobalAction(GLOBAL_ACTION_BACK);return}
-        if(Build.VERSION.SDK_INT<33){warn("当前系统仅支持触控操作，键盘接收需要 Android 13 及以上");return}
-        val connection=inputMethod?.currentInputConnection
-        if(connection==null){if(down)warn("请先在平板上点选文本输入框");return}
         val now=SystemClock.uptimeMillis()
         val start=if(down)pressed.getOrPut(code){now}else pressed.remove(code)?:return
         meta=pressed.keys.fold(0){m,k->m or when(k){
@@ -427,15 +424,37 @@ class InputService:AccessibilityService(){
             else->0}}
         val event=KeyEvent(start,now,if(down)KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP,code,if(down&&start!=now)1 else 0,meta,
             KeyCharacterMap.VIRTUAL_KEYBOARD,0,KeyEvent.FLAG_SOFT_KEYBOARD,InputDevice.SOURCE_KEYBOARD)
-        connection.sendKeyEvent(event)
+        if(!down && !sentKeys.remove(code))return
+        val plain=down && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed
+        val text=if(plain)KeyboardText.printable(event) else null
+        val forward=code==KeyEvent.KEYCODE_FORWARD_DEL
+        val editing=plain && (text!=null || forward || code==KeyEvent.KEYCODE_DEL)
+        try{
+            if(Build.VERSION.SDK_INT>=33){
+                val ime=inputMethod
+                val connection=ime?.currentInputConnection
+                val info=ime?.currentInputEditorInfo
+                if(connection!=null && info!=null){
+                    if(editing && info.inputType!=android.text.InputType.TYPE_NULL &&
+                        !KeyboardText.secret(info.inputType) && KeyboardText.commit(connection,text,forward))return
+                    if(down)sentKeys.add(code)
+                    connection.sendKeyEvent(event)
+                    return
+                }
+            }
+            if(editing && KeyboardText.editFocused(this,Displays.idOf(screen)?:return,text,forward))return
+            if(down && !KeyEvent.isModifierKey(code))warn("请点选支持键盘输入的文本框")
+        }catch(_:RuntimeException){
+            if(down)warn("输入框已切换，请重新点选")
+        }
     }
     internal fun release(){
         resetPointer();releaseCapture();removeCursor();panel=null
         if(Build.VERSION.SDK_INT>=33){
             val now=SystemClock.uptimeMillis()
-            for((code,start)in pressed.toMap())runCatching{inputMethod?.currentInputConnection?.sendKeyEvent(KeyEvent(start,now,KeyEvent.ACTION_UP,code,0))}
+            for((code,start)in pressed.toMap())if(code in sentKeys)runCatching{inputMethod?.currentInputConnection?.sendKeyEvent(KeyEvent(start,now,KeyEvent.ACTION_UP,code,0))}
         }
-        pressed.clear();meta=0
+        pressed.clear();sentKeys.clear();meta=0
     }
     // The accessibility service can outlive an explicit exit from sharing.
     internal fun deskStopped(){

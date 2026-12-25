@@ -12,15 +12,17 @@ $ProgressPreference='SilentlyContinue'
 if($Version.Revision -lt 0 -or $Version -le [version]'0.3.5.2'){throw 'Unsupported target version'}
 $files=@('ScreenWeave.Desktop.exe','ScreenWeave.Desktop.dll','ScreenWeave.Desktop.deps.json',
     'ScreenWeave.Desktop.runtimeconfig.json','screenweave.dll','ScreenWeave.Bluetooth.exe')
-# Deployed versions up to .13 verify exactly six executable payload files
+# Deployed versions up to .18 verify exactly six executable payload files
 # before restarting. Keep the verified notice with the per-user version,
 # separate from that executable-only directory.
-$notice='THIRD-PARTY-LICENSES.txt'
-$archiveFiles=@($files)+@($notice)
+$noticeNames=@('THIRD-PARTY-LICENSES.txt')
+if($Version -ge [version]'0.3.5.19'){$noticeNames+='DOTNET-NOTICES.txt'}
+$archiveFiles=@($files)+$noticeNames
 $base=Join-Path $env:LOCALAPPDATA 'Programs'
 $folder=Join-Path $base "ScreenWeave-Test-$Version"
 $target=Join-Path $folder $files[0]
-$stage=Join-Path $base ('.screenweave-'+[Guid]::NewGuid().ToString('N'))
+$stageRoot=if($VerifyOnly){[IO.Path]::GetTempPath()}else{$base}
+$stage=Join-Path $stageRoot ('.screenweave-'+[Guid]::NewGuid().ToString('N'))
 $report=Join-Path $stage 'self-test.json'
 function Assert-Plain([string]$Path) {
     if(([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'Unexpected link at installation path'}
@@ -56,7 +58,7 @@ function Test-PendingTrial([version]$Current,[version]$Candidate,[string]$Path,[
     Assert-Plain $Path
     return (Get-Item -LiteralPath $Path).VersionInfo.FileVersion -eq $pending.ToString()
 }
-Assert-Plain $base
+Assert-Plain $stageRoot
 Add-Type -AssemblyName System.IO.Compression
 $hashes=@{}
 $owned=$false
@@ -73,7 +75,8 @@ try {
             if($zip.Entries.Count -ne $archiveFiles.Count){throw 'Unexpected archive size'}
             foreach($entry in $zip.Entries){
                 $name=$entry.FullName
-                if($archiveFiles -cnotcontains $name -or $hashes.ContainsKey($name) -or $entry.Length -gt 64MB){throw 'Unexpected archive entry'}
+                $limit=if($name -ceq $files[0] -and $Version -ge [version]'0.3.5.19'){128MB}else{64MB}
+                if($archiveFiles -cnotcontains $name -or $hashes.ContainsKey($name) -or $entry.Length -gt $limit){throw 'Unexpected archive entry'}
                 $out=Join-Path $stage $name
                 $data=$entry.Open()
                 try {
@@ -84,10 +87,14 @@ try {
             }
         }finally{$zip.Dispose()}
     }finally{$inputFile.Dispose()}
-    $noticePath=Join-Path $stage $notice
-    $noticeBytes=[IO.File]::ReadAllBytes($noticePath)
-    if($noticeBytes.Length -eq 0 -or $noticeBytes.Length -gt 8MB){throw 'Missing or invalid third-party notices'}
-    [IO.File]::Delete($noticePath)
+    $noticeContents=@{}
+    foreach($notice in $noticeNames){
+        $noticePath=Join-Path $stage $notice
+        $noticeBytes=[IO.File]::ReadAllBytes($noticePath)
+        if($noticeBytes.Length -eq 0 -or $noticeBytes.Length -gt 8MB){throw 'Missing or invalid third-party notices'}
+        $noticeContents[$notice]=$noticeBytes
+        [IO.File]::Delete($noticePath)
+    }
     Assert-Package $stage
     $check=Start-Process -FilePath (Join-Path $stage $files[0]) -ArgumentList @('--self-test',('"'+$report+'"')) -PassThru
     if(!$check.WaitForExit(20000) -or $check.ExitCode -ne 0){throw 'Candidate self-test failed'}
@@ -117,13 +124,16 @@ try {
         $null=[IO.Directory]::CreateDirectory($notices)
         Assert-Plain $notices
     }
-    $noticePath=Join-Path $notices $notice
-    if(!(Test-Path -LiteralPath $noticePath)){
-        $stream=[IO.File]::Open($noticePath,[IO.FileMode]::CreateNew)
-        try{$stream.Write($noticeBytes,0,$noticeBytes.Length)}finally{$stream.Dispose()}
+    foreach($notice in $noticeNames){
+        $noticeBytes=$noticeContents[$notice]
+        $noticePath=Join-Path $notices $notice
+        if(!(Test-Path -LiteralPath $noticePath)){
+            $stream=[IO.File]::Open($noticePath,[IO.FileMode]::CreateNew)
+            try{$stream.Write($noticeBytes,0,$noticeBytes.Length)}finally{$stream.Dispose()}
+        }
+        Assert-Plain $noticePath
+        if((Get-FileHash -LiteralPath $noticePath -Algorithm SHA256).Hash -ne $hashes[$notice]){throw 'Third-party notice verification failed'}
     }
-    Assert-Plain $noticePath
-    if((Get-FileHash -LiteralPath $noticePath -Algorithm SHA256).Hash -ne $hashes[$notice]){throw 'Third-party notice verification failed'}
     if(Test-Path -LiteralPath $folder){Assert-Package $folder}
     else{[IO.Directory]::Move($stage,$folder);$owned=$false}
     Assert-Package $folder

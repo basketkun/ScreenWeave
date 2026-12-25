@@ -3,7 +3,7 @@
 Run with no existing pairings on the emulator, app in foreground on "添加设备".
 Desktop peers use synthetic panels and never touch the real keyboard or clipboard.
 """
-from android_tablet import ADB, SERIAL, verify_emulator, tree, xy, tap, shell, click, label, screenshot, complete_pair
+from android_tablet import ADB, SERIAL, verify_emulator, tree, xy, tap, shell, click, label, screenshot, complete_pair, submit_field
 from mac_windows import ask, read, wait, spawn, endpoint, HOST, REMOTE
 import json, os, re, socket, subprocess, sys, time
 
@@ -65,7 +65,7 @@ def pair_android(p,host):
     time.sleep(.45)
     if 'mInputShown=true' in shell('dumpsys input_method | grep mInputShown'):
         shell('input keyevent 4');time.sleep(.45)
-    click('按地址连接')
+    submit_field('按地址连接',items)
     pending=wait(p,lambda v:len(v['pending'])==1,'Android connection')['pending'][0]
     complete_pair(p,pending,tree())
     wait(p,lambda v:any(d['id']==pending['id'] and d['info'] for d in v['devices']),'Android approval')

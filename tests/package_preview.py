@@ -32,16 +32,25 @@ def package(*args, error=None):
         assert result.returncode and error in detail, detail
 
 
-def windows(marker=b'', version=VERSION, notices=True):
+def windows(marker=b'', version=VERSION, notices=True, bundled=True, runtime_notice=True):
     with ZipFile(out/WIN, 'w') as archive:
         archive.writestr('screenweave.dll', FILL + marker)
         if notices:
             archive.write(work/'docs/THIRD-PARTY-LICENSES.txt','THIRD-PARTY-LICENSES.txt')
-        for suffix in ('Desktop.dll', 'Desktop.exe', 'Bluetooth.exe', 'Desktop.runtimeconfig.json'):
+        for suffix in ('Desktop.dll', 'Desktop.exe', 'Bluetooth.exe'):
             archive.writestr('ScreenWeave.' + suffix, b'fixture')
-        archive.writestr('ScreenWeave.Desktop.deps.json', json.dumps({
-            'libraries': {'ScreenWeave.Desktop/' + version: {}}
-        }))
+        names = ('Microsoft.NETCore.App', 'Microsoft.WindowsDesktop.App')
+        runtime = '10.0.16'
+        libraries = {'ScreenWeave.Desktop/' + version: {}}
+        if bundled:
+            libraries.update({f'runtimepack.{name}.Runtime.win-x64/{runtime}': {} for name in names})
+        archive.writestr('ScreenWeave.Desktop.deps.json', json.dumps({'libraries': libraries}))
+        archive.writestr('ScreenWeave.Desktop.runtimeconfig.json', json.dumps({'runtimeOptions': {
+            'tfm': 'net10.0', ('includedFrameworks' if bundled else 'frameworks'): [
+                {'name': name, 'version': runtime} for name in names]}}))
+        notice = '\n'.join(f'{name} {runtime} / win-x64' for name in names)
+        notice += '\nMIT License\n.NET Runtime uses third-party libraries'
+        archive.writestr('DOTNET-NOTICES.txt', notice if runtime_notice else 'stale')
     (out/SETUP).write_bytes(b'MZ' + (out/WIN).read_bytes())
 
 
@@ -94,6 +103,10 @@ with TemporaryDirectory() as folder:
     android()
     windows(notices=False)
     package(PREVIEW, error='Missing or stale third-party notices in ' + WIN)
+    windows(bundled=False)
+    package(PREVIEW, error='Expected self-contained Windows x64 desktop runtime')
+    windows(runtime_notice=False)
+    package(PREVIEW, error='Missing or stale .NET license notices')
     windows(version='0.0.0')
     package(PREVIEW, error='Windows version mismatch')
     windows(('D:' + '\\USERS\\fixture\\src').encode('utf-16le'))
@@ -108,6 +121,7 @@ with TemporaryDirectory() as folder:
     package(PREVIEW, error='Unexpected file: ' + exported)
     copyfile(ROOT/MANIFEST, work/MANIFEST)
     package(PREVIEW)
+    assert '无需单独下载安装' in (out/'快速开始.md').read_text()
     prefix = 'ScreenWeave/'
     with ZipFile(out/'ScreenWeave-Source.zip') as source:
         assert set(source.namelist()) == {prefix + name for name in files}
