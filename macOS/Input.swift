@@ -100,8 +100,6 @@ final class InputBridge {
   private var localBounds = [CGRect]()
   private var previous: CGPoint?
   private var awayPoint: CGPoint?
-  private var hiddenTravel: CGRect?
-  private var pendingRebase: DispatchWorkItem?
   private var relativePending = false
   private var recentWarp: PointerWarp?
   private var hiddenDisplay: CGDirectDisplayID?
@@ -193,7 +191,6 @@ final class InputBridge {
     var testAssociations = 0
     var testWarpCount = 0
     var testWarpSucceeds = true
-    var testRebases = 0
     var testLivePosition: CGPoint?
     var testWatching: Bool { protectionTimer != nil }
     func testMode(source: Bool = false, receiver: Bool = false) {
@@ -500,44 +497,35 @@ final class InputBridge {
     switch kind {
     case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
       let point = e.location
-      let captured = remote || relativePending
-      // Do not let a stale captured sample provide a new absolute origin
-      // after focus returns. A relative event can only move an existing route.
-      let last = captured ? awayPoint : previous
-      let origin = last ?? (captured ? point : CGEvent(source: nil)?.location ?? point)
       var delta = CGVector(dx: e.getDoubleValueField(.mouseEventDeltaX),
                            dy: e.getDoubleValueField(.mouseEventDeltaY))
+      // Quartz already applies the system pointer speed to these fields.
+      // During capture, its absolute position can be pinned, clipped or one
+      // event behind. Never move the hidden pointer to manufacture travel.
+      if remote || relativePending {
+        awayPoint = point
+        let consumed = send(5, 0, 0, delta.dx, delta.dy)
+        if !consumed { relativePending = false }
+        return consumed
+      }
+      let origin = previous ?? CGEvent(source: nil)?.location ?? point
       if var warp = recentWarp {
         let now = DispatchTime.now().uptimeNanoseconds
         let expired = warp.expired(now)
-        if warp.predates(e.timestamp,now:now) {
-          // A sample already queued at entry has no usable absolute origin.
-          // On return it belongs entirely to the old screen.
-          return captured ? send(5, 0, 0, delta.dx, delta.dy) : true
-        }
+        // A sample queued before the return belongs to the old screen.
+        if warp.predates(e.timestamp,now:now) { return true }
         // After a pause, correct only an exact, stationary warp echo.
         let corrected = warp.compensate(delta, at:point, from:origin)
         recentWarp = expired ? nil : warp
         if corrected != delta && (!expired || (point == origin && corrected == .zero)) {
           delta = corrected
           if delta == .zero && point == origin { return true }
-          if !captured {
-            e.setDoubleValueField(.mouseEventDeltaX, value: delta.dx)
-            e.setDoubleValueField(.mouseEventDeltaY, value: delta.dy)
-          }
+          e.setDoubleValueField(.mouseEventDeltaX, value: delta.dx)
+          e.setDoubleValueField(.mouseEventDeltaY, value: delta.dy)
         }
       }
       let motion = PointerStep(from: origin, to: point, reported: delta,
-                               captured: captured, afterWarp: recentWarp != nil, displays: localBounds)
-      if captured {
-        awayPoint = point
-        let consumed = send(5, 0, 0, motion.dx, motion.dy)
-        if !consumed { relativePending = false }
-        else if let space = hiddenTravel, motion.consistent, point != origin, !space.contains(point) {
-          scheduleHiddenRebase()
-        }
-        return consumed
-      }
+                               afterWarp: recentWarp != nil, displays: localBounds)
       let consume = send(0, origin.x, origin.y, motion.dx, motion.dy)
       if consume {
         relativePending = true
@@ -616,53 +604,7 @@ final class InputBridge {
     if !enabled {
       previous = nil
       awayPoint = nil
-      pendingRebase?.cancel()
-      pendingRebase = nil
-      hiddenTravel = nil
-    } else if changed, hiddenDisplay != nil, let edge = awayPoint {
-      rebaseHiddenPointer(at:edge)
     }
-  }
-
-  // Quartz can ignore a warp performed inside a tap that drops the same
-  // event. Schedule only at the hidden margin. Merge a burst into one job
-  // and recheck ownership when it runs, without leaking motion to local apps.
-  private func scheduleHiddenRebase() {
-    guard pendingRebase == nil else { return }
-    let work = DispatchWorkItem { [weak self] in
-      guard let self else { return }
-      self.pendingRebase = nil
-      guard self.remote, self.hiddenDisplay != nil, let point = self.awayPoint else { return }
-      self.rebaseHiddenPointer(at:point)
-    }
-    pendingRebase = work
-    DispatchQueue.main.async(execute:work)
-  }
-
-  // Keep enough room on the source for Quartz to apply system acceleration.
-  // Only warp a hidden pointer near the edge. A failed warp disables further
-  // attempts for this capture and leaves relative movement available.
-  private func rebaseHiddenPointer(at edge: CGPoint) {
-    hiddenTravel = nil
-    // The final captured move is consumed even if Rust routed it home.
-    // Read the published mouse bit only near the boundary, without a state
-    // snapshot or waiting for the queued capture-off and visible warp.
-    guard sw_mouse_captured(h) != 0,
-          let display = localBounds.first(where: { $0.contains(edge) }) else { return }
-    let space = display.insetBy(dx:min(96,display.width/8), dy:min(96,display.height/8))
-    if space.contains(edge) { hiddenTravel = space; return }
-    let centre = CGPoint(x:floor(display.midX), y:floor(display.midY))
-    #if SW_INPUT_TEST
-      guard testWarpSucceeds else { return }
-      let before = edge
-      testRebases += 1
-    #else
-      let before = CGEvent(source:nil)?.location ?? edge
-      guard CGWarpMouseCursorPosition(centre) == .success else { return }
-    #endif
-    hiddenTravel = space
-    awayPoint = centre
-    recentWarp = PointerWarp(from:before, queued:edge, to:centre, stamp:DispatchTime.now().uptimeNanoseconds)
   }
   // AppKit delivers copies after dispatch. These monitors never return nil,
   // modify a click or inspect keys. They exist only during a peer's control.

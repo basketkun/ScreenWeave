@@ -86,19 +86,17 @@ struct PointerWarp {
   }
 }
 
-// Use the system's accelerated point movement on either side of a seam.
-// A pinned or clipped cursor still reports relative motion. A stale absolute
-// coordinate must not override that motion or become a new desktop origin.
+// Local motion only. Keep the system location and recover outward pressure
+// when Quartz clips the last pixel. Stale positions after a return cannot
+// become the origin of another crossing.
 struct PointerStep {
   let dx, dy: CGFloat
   let position: CGPoint
-  let consistent: Bool
 
-  init(from last: CGPoint, to p: CGPoint, reported d: CGVector, captured: Bool, afterWarp: Bool, displays: [CGRect]) {
+  init(from last: CGPoint, to p: CGPoint, reported d: CGVector, afterWarp: Bool, displays: [CGRect]) {
     let ax = p.x - last.x, ay = p.y - last.y
-    let verify = captured || afterWarp
     func needsBounds(_ a: CGFloat, _ r: CGFloat) -> Bool {
-      abs(r) > abs(a) || (verify && abs(a) > 3 + 4 * abs(r))
+      abs(r) > abs(a) || (afterWarp && abs(a) > 3 + 4 * abs(r))
     }
     let bounds = (needsBounds(ax,d.dx) || needsBounds(ay,d.dy))
       ? displays.first { $0.contains(last) && $0.contains(p) } : nil
@@ -108,7 +106,7 @@ struct PointerStep {
       // within the display is meaningful. Reject implausible jumps to the
       // screen edge or across a large part of it after a recenter.
       if abs(a) >= 5000 { return (r, true) }
-      if verify && abs(a) > 1 {
+      if afterWarp && abs(a) > 1 {
         if a * r <= 0 { return (r, true) }
         if abs(a) > 3 + 4 * abs(r) {
           guard let low, let high, at > low, at < high - 1,
@@ -121,15 +119,6 @@ struct PointerStep {
     }
     let x = axis(ax, d.dx, p.x, bounds?.minX, bounds?.maxX)
     let y = axis(ay, d.dy, p.y, bounds?.minY, bounds?.maxY)
-    // Both coordinates come from one sample. During capture an inconsistent
-    // axis invalidates that position as a whole, including its other axis.
-    consistent = !x.1 && !y.1
-    if captured && !consistent {
-      dx = d.dx
-      dy = d.dy
-      position = p
-      return
-    }
     dx = x.0
     dy = y.0
     let adjusted = CGPoint(x:x.1 ? last.x + dx : p.x, y:y.1 ? last.y + dy : p.y)

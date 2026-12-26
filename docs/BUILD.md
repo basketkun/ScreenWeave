@@ -136,7 +136,7 @@ python3 scripts/package.py --mac-source-only
 发布时只递增有改动的平台构建号。Android 使用 versionCode，Windows 使用 FileVersion 末位，Mac 使用主应用的 CFBundleVersion。访达扩展在构建时继承主应用的版本号和构建号。确认平台包和源码包均已生成，在发布机上用独立的更新签名密钥生成清单。该密钥应只允许当前用户读取，保存在源码目录之外。示例使用与客户端内置公钥匹配的密钥路径。
 
 ```sh
-python3 scripts/sign-preview.py v0.3.5-preview.10 'Mac 修复从 Windows 返回时的边缘回弹，普通更新可沿用配对组件的钥匙串许可。' --key "$SCREENWEAVE_UPDATE_KEY"
+python3 scripts/sign-preview.py v0.3.5-preview.11 'Mac 修复刚进入 Windows 或安卓就弹回本机的问题，沿用已授权的配对组件。' --key "$SCREENWEAVE_UPDATE_KEY"
 ```
 
 将生成的 `updates/preview.json` 提交到主分支。它包含源码包的哈希，故不放进该源码压缩包。预览附件包括两份 Windows 包、两份安卓包、`ScreenWeave-Source.zip` 和只覆盖这五项的 `SHA256SUMS.txt`。确认发布附件和签名清单一致，任何文件重建后都要重新校验和签名。密钥、用户配置、设备身份与本地构建目录均不得上传。
@@ -150,7 +150,9 @@ python3 scripts/sign-preview.py v0.3.5-preview.10 'Mac 修复从 Windows 返回�
 
 ### Mac 跨屏移动
 
-Mac 端的系统位移和边缘回位处理参考 [Input Leap 的指针移动实现](https://github.com/input-leap/input-leap/blob/master/src/lib/platform/OSXScreen.mm#L1032-L1090) 和 [SDL 的系统加速度与回位处理](https://github.com/libsdl-org/SDL/blob/main/src/video/cocoa/SDL_cocoamouse.m#L894-L926)。捕获时优先使用位置差，位置受限或不一致时才使用相对位移。接近隐藏指针的边界时，等待当前事件处理完成，再确认来源端仍在控制远端。普通移动不会查询完整设备状态或重复回位。通过 `bash scripts/test-input-mac.sh` 检查快速返回与拖动。
+Mac 本机使用系统坐标处理边缘裁剪。切到其他设备后，直接转发 Quartz 鼠标事件的 `mouseEventDeltaX/Y`，保留系统速度设置。不要把隐藏指针重新居中。系统可能把居中的位移合并到下一条真实移动中，而绝对坐标仍停留在中心或旧边缘。指针回到本机时才调用 `CGWarpMouseCursorPosition`，按事件时间和实际落点处理迟到的回位信号。
+
+[Input Leap 的 Mac 鼠标处理](https://github.com/input-leap/input-leap/blob/master/src/lib/platform/OSXScreen.mm#L969-L1026) 和 [SDL 的 Cocoa 相对移动处理](https://github.com/libsdl-org/SDL/blob/main/src/video/cocoa/SDL_cocoamouse.m#L816-L858) 都考虑了程序移动指针对下一次输入的影响。用 `bash scripts/test-input-mac.sh` 验证两侧边缘、快速折返、系统加速度和拖动。
 
 ### 本机固定安装
 
