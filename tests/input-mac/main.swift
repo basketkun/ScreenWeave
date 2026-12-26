@@ -161,6 +161,40 @@ move(90, 70)
 check(types() == [.mouseMoved] && receiver.testEvents[0].flags.isEmpty, "clean unlock")
 print("PASS click counts, duplicate transitions, disconnect, lock with and without secure input")
 
+// Decode only the Bluetooth gesture control, with all other controls untouched.
+do {
+  var decoder = MasterGesture()
+  var report: [UInt8] = [0x11,0xff,9,0] + Array(repeating:0,count:16)
+  func decode() -> MasterGesture.Phase? {
+    report.withUnsafeBufferPointer { decoder.accept($0,feature:9) }
+  }
+  report[3]=0x2d; report[5]=0xc3
+  check(report.withUnsafeBufferPointer { MasterGesturePort.available($0,feature:9) }, "unclaimed gesture")
+  for i in [1,2,3,5,6,7,8] {
+    report[i] ^= 1
+    check(!report.withUnsafeBufferPointer { MasterGesturePort.available($0,feature:9) }, "foreign or mapped thumb control")
+    report[i] ^= 1
+  }
+  report[3]=0
+  for control: UInt8 in [0x53,0x56] {
+    report[5]=control
+    check(decode()==nil,"never take the two small buttons")
+  }
+  for (dx,dy,expected) in [(2,-6,8),(-100,0,15),(100,0,16),(0,-95,9),(1,120,10)] {
+    report[3]=0; report[5]=0xc3
+    check(decode() == .began && decode() == nil,"one thumb down")
+    report[3]=16
+    for (offset,d) in [(4,dx),(6,dy)] {
+      report[offset]=UInt8(truncatingIfNeeded:d >> 8)
+      report[offset+1]=UInt8(truncatingIfNeeded:d)
+    }
+    check(decode()==nil,"no gesture while held")
+    report[3]=0
+    for i in 4...11 { report[i]=0 }
+    check(decode() == .ended(expected) && decode() == nil,"one mapped gesture on release")
+  }
+  print("PASS MX 3S gesture tap, four directions, signed motion, duplicates, other buttons and existing diversions")
+}
 let sender = InputBridge(source) { emergency += 1 }
 sender.testMode(source: true)
 for _ in 0..<100 {
@@ -219,7 +253,36 @@ func deliver(_ wanted: String, _ seconds: Double = 2) -> J {
   }
   return [:]
 }
-check(sw_input(source, 0, 1437, 425, 11, 0, 0, 0) != 0, "cross to remote screen")
+// Local gestures use the same private posting source as incoming input.
+sender.testEvents.removeAll()
+for (action,keycode) in [(8,126),(9,21),(10,103)] {
+  sender.gesture(.began)
+  sender.gesture(.ended(action))
+  let downs=sender.testEvents.filter { $0.type == .keyDown }
+  check(downs.count==1 && downs[0].getIntegerValueField(.keyboardEventKeycode)==Int64(keycode)
+        && sender.testEvents.last?.flags.intersection([.maskControl,.maskCommand,.maskShift]) == [],
+        "one local gesture on the current desktop")
+  sender.testEvents.removeAll()
+}
+sender.gesture(.began)
+sender.testSecure=true;sender.gesture(.ended(9));sender.testSecure=false
+sender.gesture(.began);sender.release();sender.gesture(.ended(9))
+check(sender.testEvents.isEmpty, "secure entry or revoked focus cancels thumb shortcut")
+print("PASS local MX gestures, secure input, ordered modifier release and focus loss")
+// Simulate an absolute position left over from the opposite screen.
+// Do not post a real event or change the physical pointer in the fixture.
+func sampleMotion(_ x: Double, _ y: Double, _ dx: Int64, _ dy: Int64) -> Bool {
+  let event = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
+                      mouseCursorPosition: CGPoint(x:x,y:y), mouseButton:.left)!
+  event.setIntegerValueField(.mouseEventDeltaX, value:dx)
+  event.setIntegerValueField(.mouseEventDeltaY, value:dy)
+  return sender.intercept(.mouseMoved,event)
+}
+sender.move(["warp":true,"x":1437,"y":425])
+check(!sampleMotion(1439, 5, 0, 1), "stale absolute position after return")
+check(sampleMotion(1439, 426, 11, 0) || sampleMotion(1439, 426, 11, 0), "cross to remote screen")
+check(sampleMotion(2, 426, 3, 0), "captured delta before native hide")
+check(state(source).b("remote"), "old absolute event cannot bounce during capture")
 check(!deliver("motion").isEmpty, "remote entry")
 sender.capture(true)
 clear()

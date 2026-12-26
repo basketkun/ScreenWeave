@@ -80,7 +80,7 @@ try {
     Compress-Archive -LiteralPath $publish -DestinationPath $bundle -Force
 
     $setupArgs=@('/nologo','/platform:x64','/codepage:65001','/target:winexe','/optimize+','/win32icon:Windows\app.ico',
-        '/reference:System.IO.Compression.dll,System.IO.Compression.FileSystem.dll,System.Windows.Forms.dll,Microsoft.CSharp.dll',
+        '/reference:System.IO.Compression.dll,System.IO.Compression.FileSystem.dll,System.Windows.Forms.dll,System.Drawing.dll,Microsoft.CSharp.dll',
         'Windows\Installer\Setup.cs','Windows\ShellLinks.cs')
     & $csc /define:REMOVE_ONLY "/out:$work\Remove.exe" @setupArgs
     if($LASTEXITCODE){throw 'Uninstaller build failed'}

@@ -284,6 +284,7 @@ final class Store: ObservableObject {
     power.stop()
     bluetooth.close()
     input?.stop()
+    MasterGesturePort.finish()
     let old = handle
     handle = 0
     _ = Native.send(old, ["op": "close"])

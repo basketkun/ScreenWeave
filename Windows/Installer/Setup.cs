@@ -1,5 +1,5 @@
 // Compiled with the .NET Framework 4.x C# compiler shipped with Windows.
-// Per-user, no elevation, no startup entry or firewall changes.
+// Per-user, no elevation, a visible login choice and no firewall changes.
 using System;
 using System.IO;
 using System.IO.Compression;
@@ -50,6 +50,7 @@ class Setup {
     }
     static void VerifyLinks(string dir){
         var target=Path.Combine(dir,Exe);
+        if(!ShellLinks.LoginTest(dir,target))throw new InvalidDataException("启动项自检失败");
         var path=Path.Combine(dir,"屏间.lnk");
         if(!SendTo(path,target,true)||!File.Exists(path)||!SendTo(path,target,true)
             ||!SendTo(path,target,false)||File.Exists(path))throw new InvalidDataException();
@@ -69,9 +70,36 @@ class Setup {
         if(!File.Exists(path)||!File.Exists(other)||File.Exists(Path.Combine(dir,"屏间 · 工作平板.lnk")))
             throw new InvalidDataException();
     }
+    static bool ConfirmInstall(string exe,out bool login){
+        using(var dialog=new Form()){
+            dialog.Text=Name;
+            dialog.StartPosition=FormStartPosition.CenterScreen;
+            dialog.FormBorderStyle=FormBorderStyle.FixedDialog;
+            dialog.MaximizeBox=dialog.MinimizeBox=false;
+            dialog.AutoScaleDimensions=new System.Drawing.SizeF(96,96);
+            dialog.AutoScaleMode=AutoScaleMode.Dpi;
+            dialog.ClientSize=new System.Drawing.Size(460,205);
+            var info=new Label{Left=20,Top=18,Width=424,Height=82,AutoEllipsis=true,
+                Text="为当前用户安装屏间，并在右键「发送到」中显示在线设备。\r\n\r\n"+Base};
+            var start=ShellLinks.LoginPath();
+            bool own=ShellLinks.LoginOwned(start,exe);
+            bool allow=!String.IsNullOrEmpty(start)&&(!File.Exists(start)||own);
+            var option=new CheckBox{Left=20,Top=104,Width=424,Height=28,
+                Text=allow?"开机自启，登录后在托盘运行":"已有其他同名启动项，将保留原样",
+                Checked=allow&&(own||!File.Exists(exe)),Enabled=allow};
+            var install=new Button{Left=242,Top=154,Width=94,Height=32,Text="安装",DialogResult=DialogResult.OK};
+            var cancel=new Button{Left=346,Top=154,Width=94,Height=32,Text="取消",DialogResult=DialogResult.Cancel};
+            dialog.Controls.AddRange(new Control[]{info,option,install,cancel});
+            dialog.AcceptButton=install;dialog.CancelButton=cancel;
+            bool confirmed=dialog.ShowDialog()==DialogResult.OK;
+            login=option.Checked;
+            return confirmed;
+        }
+    }
     static void Install(){
         if(Running())throw new InvalidOperationException("请先在托盘退出屏间，然后重新安装。");
-        if(MessageBox.Show("为当前用户安装屏间并在右键「发送到」中显示在线设备？\r\n\r\n"+Base+"\r\n\r\n不会修改已有键鼠工具、开机启动或防火墙。",Name,MessageBoxButtons.OKCancel,MessageBoxIcon.Question)!=DialogResult.OK)return;
+        bool login;
+        if(!ConfirmInstall(Path.Combine(PayloadDir,Exe),out login))return;
         var stage=Path.Combine(Base,"stage-"+Guid.NewGuid().ToString("N"));
         var backup=Path.Combine(Base,"previous-"+Guid.NewGuid().ToString("N"));
         var exe=Path.Combine(PayloadDir,Exe);
@@ -99,13 +127,17 @@ class Setup {
             if(backed)Directory.Move(backup,PayloadDir);throw;
         }finally{File.Delete(remover);if(Directory.Exists(stage))Directory.Delete(stage,true);}
         if(backed)try{Directory.Delete(backup,true);}catch{}
+        var startup=ShellLinks.LoginPath();
+        bool loginOk=(!login&&!ShellLinks.LoginOwned(startup,exe))||ShellLinks.Login(startup,exe,login,"");
         bool integrated=SendTo(SendLink(),exe,true);
+        if(!loginOk)MessageBox.Show("安装已完成。未能更改开机自启，请在「键鼠共享」中检查。",Name,MessageBoxButtons.OK,MessageBoxIcon.Warning);
         if(MessageBox.Show(integrated?"安装完成。现在打开屏间？":"安装完成。右键「发送到」快捷方式未能添加，仍可在屏间中发送。现在打开屏间？",Name,MessageBoxButtons.YesNo,MessageBoxIcon.Information)==DialogResult.Yes)Process.Start(exe);
     }
     static void Remove(){
         if(Running())throw new InvalidOperationException("请先在托盘退出屏间。");
         if(MessageBox.Show("卸载当前用户的屏间？已接收文件和配对设置会保留。",Name,MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
         try{ShellLinks.Sync(ShellLinks.SendFolder(),Path.Combine(PayloadDir,Exe),new Dictionary<string,string>(),false);}catch{}
+        ShellLinks.Login(ShellLinks.LoginPath(),Path.Combine(PayloadDir,Exe),false,"");
         // Delete only files that this installer shipped.
         foreach(var file in Files)File.Delete(Path.Combine(PayloadDir,file));
         if(Directory.Exists(PayloadDir)&&!Directory.EnumerateFileSystemEntries(PayloadDir).Any())Directory.Delete(PayloadDir);

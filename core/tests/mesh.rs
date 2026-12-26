@@ -3133,3 +3133,59 @@ fn television_pairs_from_desktop_without_granting_lock_screen_control() {
     let tablet = Desk::fresh("Android", 1);
     assert_eq!(tablet.view()["auto_login_mouse"], true);
 }
+
+#[test]
+fn mac_at_top_windows_above_does_not_reenter_on_a_reversal_or_queued_motion() {
+    let m = Desk::new("macOS", 1);
+    let w = Desk::new("Windows", 2);
+    m.pair(&w);
+    m.play();
+    m.live(1);
+    w.live(1);
+    let mut map = m.view()["layout"]["screens"].clone();
+    for row in map.as_array_mut().unwrap() {
+        let mac = row["node"] == m.id;
+        row["x"] = json!(if mac {
+            100
+        } else if row["id"] == "0" {
+            0
+        } else {
+            640
+        });
+        row["y"] = json!(if mac { 480 } else { 0 });
+    }
+    m.cmd(json!({"op":"layout","screens":map,"source":m.id}));
+    m.live(1);
+    w.live(1);
+    m.drain();
+    w.drain();
+    let ready = || {
+        m.wait("entered windows", |_| {
+            m.engine.state.lock().router.pending.is_none()
+        })
+    };
+    // The mouse hits the last pixel, followed by a tiny reversal. Even if
+    // samples alternate at the seam, only one focus change should occur.
+    assert!(m.input(0, 237., 0., 0., -1., 0, false));
+    ready();
+    for _ in 0..4 {
+        assert!(m.input(5, 0., 0., 0., 3., 0, false));
+        assert_eq!(m.view()["focus"], w.id, "seam jitter took the pointer back");
+        assert!(m.input(5, 0., 0., 0., -3., 0, false));
+    }
+    // A deliberate push back must be immediate, without a time lockout.
+    assert!(m.input(5, 0., 0., 0., 20., 0, false));
+    assert_eq!(m.view()["focus"], m.id);
+    assert!(!m.input(5, 0., 0., 0., -60., 0, false));
+    assert_eq!(m.view()["focus"], m.id);
+    // A fresh push crosses and slow, sustained movement can also return.
+    assert!(m.input(0, 237., 0., 0., -1., 0, false));
+    ready();
+    for _ in 0..13 {
+        if m.view()["focus"] == m.id {
+            break;
+        }
+        assert!(m.input(5, 0., 0., 0., 1., 0, false));
+    }
+    assert_eq!(m.view()["focus"], m.id);
+}

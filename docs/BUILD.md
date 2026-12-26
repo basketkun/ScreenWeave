@@ -6,6 +6,8 @@
 
 - [Input Leap 3.0.3 的 macOS 实现](https://github.com/input-leap/input-leap/blob/aac3e88/src/lib/platform/OSXScreen.mm) 提供键鼠切换、光标显隐、点击计数和监听恢复的参考。屏间用公开的 Core Graphics 接口平衡本进程的光标显隐，并在成功切换时恢复鼠标与光标的关联。
 - 对照 [Input Leap 的接收端事件处理](https://github.com/input-leap/input-leap/blob/aac3e88/src/lib/platform/OSXScreen.mm#L1815-L1845) 分离捕获和接收。Mac 仅接收时没有鼠标过滤器。观察本机点击只用 AppKit 的事件副本，紧急暂停使用独立快捷键。权限变化和 macOS 27 事件编号分别参考 Deskflow 的 [权限撤销处理](https://github.com/deskflow/deskflow/pull/9579) 和 [鼠标按下与拖动配对](https://github.com/deskflow/deskflow/pull/9991)。
+- [Deskflow 的 macOS 指针处理](https://github.com/deskflow/deskflow/blob/master/src/lib/platform/OSXScreen.mm) 提供了后台隐藏指针的参考。屏间动态检测当前进程的 WindowServer 属性支持，只配对自身成功的隐藏与恢复操作，始终保留本机指针关联。窗口与指针相对移动走原有输入通道。
+- [Solaar 的 HID++ 控制项](https://github.com/pwr-Solaar/Solaar/blob/master/lib/logitech_receiver/hidpp20.py) 说明了临时转发与原始位移报告。Mac 客户端只匹配蓝牙直连的 MX Master 3S，先读取拇指托配置，保留已有映射，退出时关闭本次启用的临时报告。
 - 对照 [Deskflow 的切屏检查](https://github.com/deskflow/deskflow/blob/addae3148a612d1dd2c0fb294e99f7c499ddbba0/src/lib/server/Server.cpp#L342-L460)，共享核心在任一鼠标键按下时阻止跨设备，不再探测文件拖动。Mac、Windows 和 Android 的原生事件循环分别确认接管。接收端等待本机确认 450 毫秒，来源等待远端确认 650 毫秒。控制期间检查界面响应，1.5 秒无应答后撤回输入。超时按周期检查，不限制用户正常长按时长。
 - [Lan Mouse 的捕获接口](https://github.com/feschber/lan-mouse/blob/4819d8796f7b7b7dcb92dc9085c32e0d867bf7bb/input-capture/src/lib.rs#L52-L65) 可按方向建立边缘。屏间要在同一台设备的两块显示器之间插入其他机器，还要按屏幕标识和相交区间计算入口，因此使用独立的原生适配与几何计算。
 - [TwinDesk 多屏说明](https://github.com/InukaAsith/TwinDesk/blob/100434394f6740c200fc1f88b385e0f10cad5e7e/docs/mesh.md) 用于评估设备拓扑和同机通行。
@@ -112,7 +114,7 @@ python3 scripts/package.py --mac-source-only
 新版本要递增 Android 的 versionCode、Windows 的 FileVersion 末位、Mac 主应用和访达扩展的 CFBundleVersion。确认平台包和源码包均已生成，在发布机上用独立的更新签名密钥生成清单。该密钥应只允许当前用户读取，保存在源码目录之外。示例使用与客户端内置公钥匹配的密钥路径。
 
 ```sh
-python3 scripts/sign-preview.py v0.3.5-preview.3 '新增电视版、首次无障碍引导和更新提示。' --key "$SCREENWEAVE_UPDATE_KEY"
+python3 scripts/sign-preview.py v0.3.5-preview.4 '改善桌面穿屏，增加 Windows 登录自启和 Mac 拇指托手势。' --key "$SCREENWEAVE_UPDATE_KEY"
 ```
 
 将生成的 `updates/preview.json` 提交到主分支。它包含源码包的哈希，故不放进该源码压缩包。预览附件包括两份 Windows 包、两份安卓包、`ScreenWeave-Source.zip` 和只覆盖这五项的 `SHA256SUMS.txt`。确认发布附件和签名清单一致，任何文件重建后都要重新校验和签名。密钥、用户配置、设备身份与本地构建目录均不得上传。

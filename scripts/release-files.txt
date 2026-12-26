@@ -147,6 +147,7 @@ macOS/Info.plist
 macOS/Input.swift
 macOS/Keys.swift
 macOS/LinkViews.swift
+macOS/MasterGesture.swift
 macOS/SoftwareUpdates.swift
 macOS/Store.swift
 macOS/Support.swift

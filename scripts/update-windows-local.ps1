@@ -100,6 +100,7 @@ try {
     if(!$check.WaitForExit(20000) -or $check.ExitCode -ne 0){throw 'Candidate self-test failed'}
     $verified=Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
     if(!$verified.success -or !$verified.updates -or !$verified.inputLoop -or !$verified.mouseProfiles){throw 'Incomplete self-test'}
+    if($Version -ge [version]'0.3.5.21' -and (!$verified.loginStartup -or !$verified.independentInput)){throw 'Login shortcut and native dispatch checks are required'}
     [IO.File]::Delete($report)
     Assert-Package $stage
     if($VerifyOnly){Write-Output "PASS package and update self-test $Version";return}

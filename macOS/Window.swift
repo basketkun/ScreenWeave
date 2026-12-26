@@ -333,6 +333,7 @@ private struct EdgeSettings: View {
   }
 }
 struct Sharing: View {
+  @AppStorage("mxThumbGestures") private var mxThumbGestures = true
   @ObservedObject var store: Store
   var body: some View {
     if !store.lead {
@@ -370,6 +371,12 @@ struct Sharing: View {
           }
           Separator()
           Setting("跨屏后侧键", "computermouse.fill", .indigo) { MacSideMenu(id: 4) }
+          Separator()
+          Setting("MX Master 3S 拇指托", "hand.draw.fill", .teal,
+                  "蓝牙连接这台 Mac 时，单击看窗口，按住上推截图、下拉显示桌面、左右切设备。") {
+            Toggle("", isOn: $mxThumbGestures).labelsHidden().toggleStyle(.switch)
+              .onChange(of: mxThumbGestures) { _, _ in store.refresh() }
+          }
         }
         EdgeSettings(store:store)
       }.padding(.top,8)

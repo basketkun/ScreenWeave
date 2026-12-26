@@ -7,6 +7,25 @@ private let modifierFlags: [Int: CGEventFlags] = [
   224: .maskControl, 225: .maskShift, 226: .maskAlternate, 227: .maskCommand, 228: .maskControl,
   229: .maskShift, 230: .maskAlternate, 231: .maskCommand,
 ]
+// macOS can accept CGDisplayHideCursor from a background app yet keep
+// drawing its cursor. Deskflow requests background cursor changes on its
+// own WindowServer connection. Resolve these optional symbols at runtime:
+// a missing symbol must never stop input or force a cursor to stay hidden.
+private enum BackgroundCursor {
+  private typealias Connection = @convention(c) () -> UInt32
+  private typealias SetProperty = @convention(c) (UInt32, UInt32, CFString, CFTypeRef) -> Int32
+  private static let available: Bool = {
+    let symbols = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
+    guard let query = dlsym(symbols, "_CGSDefaultConnection"),
+      let change = dlsym(symbols, "CGSSetConnectionProperty") else { return false }
+    let client = unsafeBitCast(query, to: Connection.self)()
+    guard client != 0 else { return false }
+    return unsafeBitCast(change, to: SetProperty.self)(
+      client, client, "SetsCursorInBackground" as CFString, kCFBooleanTrue) == 0
+  }()
+  static func prepare() { _ = available }
+}
+
 private let hook: CGEventTapCallBack = { _, kind, e, ref in
   guard let ref else { return Unmanaged.passUnretained(e) }
   let io = Unmanaged<InputBridge>.fromOpaque(ref).takeUnretainedValue()
@@ -79,7 +98,75 @@ final class InputBridge {
   var localControl: () -> Void = {}
   var inputUnavailable: () -> Void = {}
   private var previous: CGPoint?
+  private var relativePending = false
+  private var warpDeadline: TimeInterval = 0
   private var hiddenDisplay: CGDirectDisplayID?
+  private var gesturePort: MasterGesturePort?
+  private var gestureGeneration = 0
+  private var gestureOrigin: GestureOrigin?
+  private struct GestureOrigin: Equatable {
+    let device: String, epoch: String
+    let remote: Bool
+  }
+  private func gestures(_ enable: Bool) {
+    #if !SW_INPUT_TEST
+      guard (gesturePort != nil) != enable else { return }
+      gestureGeneration &+= 1
+      gestureOrigin = nil
+      if !enable { gesturePort?.stop(); gesturePort = nil; return }
+      let generation = gestureGeneration
+      let port = MasterGesturePort { [weak self] phase in
+        let queued = ProcessInfo.processInfo.systemUptime
+        DispatchQueue.main.async { [weak self] in
+          guard let self, self.gestureGeneration == generation else { return }
+          guard ProcessInfo.processInfo.systemUptime - queued < 0.45 else {
+            self.gestureOrigin = nil; return
+          }
+          self.gesture(phase)
+        }
+      }
+      gesturePort = port
+      port.start()
+    #endif
+  }
+  func gesture(_ event: MasterGesture.Phase) {
+    let origin = gestureOrigin
+    gestureOrigin = nil
+    guard !locked, !secure, Self.permitted, Self.canListen, pressed.isEmpty,
+      sentKeys.isEmpty, physicalMods.isEmpty, buttons.isEmpty else { return }
+    #if !SW_INPUT_TEST
+      guard NSEvent.pressedMouseButtons == 0,
+        NSEvent.modifierFlags.intersection([.command,.shift,.control,.option]).isEmpty else { return }
+    #endif
+    // Do not let a gesture that started on another screen open a screenshot
+    // or a task switcher here. Re-check the authoritative current focus.
+    let state = Native.send(h, ["op":"state"])
+    guard state.b("source"), state.o("layout").b("mouse"), !state.b("input_busy"),
+      !state.b("screen_off"), !state.b("suspended"), !state.b("halted") else { return }
+    let current = GestureOrigin(device:state.s("focus"), epoch:state.o("layout").s("epoch"),
+                                remote:state.b("remote"))
+    guard !current.device.isEmpty else { return }
+    switch event {
+    case .began: gestureOrigin = current
+    case .ended(let action):
+      guard origin == current else { return }
+      if current.remote || action == 15 || action == 16 {
+        // Remote actions use ScreenWeave's existing platform-aware shortcuts.
+        // A refused/revoked remote action must never fall through to this Mac.
+        _ = sw_input(h, 6, 0, 0, 0, 0, Int32(action), 1)
+        return
+      }
+      let chord: [Int]
+      switch action {
+      case 8: chord = [224,82]              // Mission Control
+      case 9: chord = [224,225,227,33]      // selected area to clipboard
+      case 10: chord = [68]                 // F11, Show Desktop
+      default: return
+      }
+      for usage in chord { key(usage,true,false) }
+      for usage in chord.reversed() { key(usage,false,false) }
+    }
+  }
   private var protectedInput = false
   private var sentKeys = Set<Int>()
   private var protectionTimer: Timer?
@@ -205,13 +292,16 @@ final class InputBridge {
     let mouse = send && l.b("mouse"), keyboard = send && l.b("keys")
     let receive = state.b("can_receive")
     let capturing = mouse || keyboard
-    guard (capturing || receive || needPaste), Self.allowed(capture: capturing) else {
+    let thumb = state.b("source") && l.b("mouse") && Self.canListen
+      && (UserDefaults.standard.object(forKey:"mxThumbGestures") as? Bool ?? true)
+    guard (capturing || receive || needPaste || thumb), Self.allowed(capture: capturing) else {
       stop()
       return
     }
     if (receiving && !receive) || (enabled && !capturing) { release() }
     enabled = capturing
     receiving = receive
+    gestures(thumb)
     if !mouse && (remote || hiddenDisplay != nil) { capture(false) }
     syncProtection()
     let mask = Self.eventMask(mouse: mouse, keyboard: keyboard, paste: needPaste && Self.canListen)
@@ -319,6 +409,7 @@ final class InputBridge {
     if next != protectedInput {
       protectedInput = next
       if next {
+        gestureOrigin = nil
         // Never capture local typing during Secure Event Input.
         releaseKeys()
         for usage in sentKeys {
@@ -334,6 +425,7 @@ final class InputBridge {
     return next
   }
   func stop(allowReleaseEvents: Bool = true) {
+    gestures(false)
     loginActive = false
     enabled = false
     receiving = false
@@ -400,15 +492,28 @@ final class InputBridge {
       let p = e.location
       var dx = Double(e.getIntegerValueField(.mouseEventDeltaX))
       var dy = Double(e.getIntegerValueField(.mouseEventDeltaY))
+      // Native events can already be queued when Rust changes ownership.
+      // A captured delta has no local origin. Never re-interpret it as a
+      // fresh crossing while the release and cursor warp are still in flight.
+      if remote || relativePending {
+        let consumed = send(5, 0, 0, dx, dy)
+        if !consumed { relativePending = false }
+        return consumed
+      }
       let before = previous ?? CGEvent(source: nil)?.location ?? p
-      if !remote {
-        let ax = p.x - before.x
-        let ay = p.y - before.y
+      let ax = p.x - before.x, ay = p.y - before.y
+      // Ignore the old absolute position that Quartz can report just after a
+      // warp. Preserve genuine outward pressure even on a clipped last pixel.
+      let stale = warpDeadline > 0 && ProcessInfo.processInfo.systemUptime < warpDeadline
+        && (abs(ax) > 16 + 4 * abs(dx) || abs(ay) > 16 + 4 * abs(dy))
+      if !stale {
+        warpDeadline = 0
         if ax != 0 && abs(ax) < 5000 { dx = ax }
         if ay != 0 && abs(ay) < 5000 { dy = ay }
       }
       let consume = send(0, before.x, before.y, dx, dy)
-      if !consume { previous = p }
+      if consume { relativePending = true }
+      else { previous = stale ? CGPoint(x: before.x + dx, y: before.y + dy) : p }
       return consume
     case .scrollWheel:
       let smooth = e.getIntegerValueField(.scrollWheelEventIsContinuous) != 0
@@ -443,7 +548,10 @@ final class InputBridge {
   }
   func capture(_ enabled: Bool) {
     if enabled && !self.enabled { return }
+    if remote != enabled { gestureOrigin = nil }
     remote = enabled
+    relativePending = false
+    warpDeadline = 0
     if enabled && hiddenDisplay == nil {
       let id = CGMainDisplayID()
       #if SW_INPUT_TEST
@@ -451,6 +559,7 @@ final class InputBridge {
         testHideCount += 1
         testAssociations += 1
       #else
+        BackgroundCursor.prepare()
         if CGDisplayHideCursor(id) == .success {
           hiddenDisplay = id
           CGAssociateMouseAndMouseCursorPosition(1)
@@ -522,6 +631,8 @@ final class InputBridge {
         capture(false)
         previous = pointer
       }
+      relativePending = false
+      warpDeadline = ProcessInfo.processInfo.systemUptime + 0.12
       lastMotion = nil
       #if SW_INPUT_TEST
         testWarpCount += 1
@@ -709,6 +820,7 @@ final class InputBridge {
     release(allowEvents:false)
   }
   func release(allowEvents: Bool = true) {
+    gestureOrigin = nil
     stopObservingClicks()
     if allowEvents && (!buttons.isEmpty || !pressed.isEmpty) && !locked {
       for c in buttons.sorted() { button(c, false) }

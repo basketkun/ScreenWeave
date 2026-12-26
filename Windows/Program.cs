@@ -44,7 +44,7 @@ sealed class Program : Application {
     DeskWindow? desk;PairWindow? pairing;
     Forms.NotifyIcon? tray;
     readonly DispatcherTimer screenChange=new(){Interval=TimeSpan.FromMilliseconds(450)};
-    string lastNote="";bool closing, nativeAccepted;
+    string lastNote="";bool closing;
     IdleCursor? cover;
     static int SelfTest(string file){
         var temp=Directory.CreateTempSubdirectory("sw-check-");
@@ -56,7 +56,9 @@ sealed class Program : Application {
             var mouseProfiles=MouseProfiles.SelfTest(temp.FullName)&&WheelFilter.SelfTest()&&LogitechPort.SelfTest()&&Shortcut.SelfTest();
             var radio=Radio.SelfTest();
             var buttonRecovery=LocalMouseButtons.SelfTest();
-            var inputLoop=InputLoop.SelfTest()&&MouseHookHealth.SelfTest()&&buttonRecovery&&Input.MotionSelfTest();
+            var loginStartup=ShellLinks.LoginTest(temp.FullName,Environment.ProcessPath!);
+            var independentInput=EventDelivery.SelfTest();
+            var inputLoop=independentInput&&InputLoop.SelfTest()&&MouseHookHealth.SelfTest()&&buttonRecovery&&Input.MotionSelfTest();
             var updates=LocalUpdate.SelfTest(temp.FullName)&&DeskWindow.UpdateSelfTest();
             var localConfig=ClipboardBridge.ConfigurationSelfTest();
             var payload=new DataObject();
@@ -72,8 +74,8 @@ sealed class Program : Application {
             var explorerSend=ExplorerSend.SelfTest();
             var deviceShortcuts=DeviceShortcuts.SelfTest(temp.FullName);
             var filePreparation=FilePreparation.SelfTest();
-            var success=filePreparation&&deviceShortcuts&&explorerSend&&fileInbox&&localConfig&&updates&&inputLoop&&radio&&mouseProfiles&&safe&&monitorIds&&KeyMap.FromVk[67]==6&&KeyMap.ToVk[25]==86&&state.O("layout").A("screens").Count()==ds.Count;
-            File.WriteAllText(file,JsonSerializer.Serialize(new{success,explorerSend,deviceShortcuts,filePreparation,fileInbox,safe,monitorIds,mouseProfiles,inputLoop,buttonRecovery,localConfig,updates,radio,session=Process.GetCurrentProcess().SessionId,displays=ds.Select(d=>new{d.w,d.h,d.x,d.y,d.rotation,d.scale,mirror=d.mirrors.Length}),mapped=KeyMap.ToVk.Count}));
+            var success=loginStartup&&filePreparation&&deviceShortcuts&&explorerSend&&fileInbox&&localConfig&&updates&&inputLoop&&radio&&mouseProfiles&&safe&&monitorIds&&KeyMap.FromVk[67]==6&&KeyMap.ToVk[25]==86&&state.O("layout").A("screens").Count()==ds.Count;
+            File.WriteAllText(file,JsonSerializer.Serialize(new{success,loginStartup,explorerSend,deviceShortcuts,filePreparation,fileInbox,safe,monitorIds,mouseProfiles,inputLoop,independentInput,buttonRecovery,localConfig,updates,radio,session=Process.GetCurrentProcess().SessionId,displays=ds.Select(d=>new{d.w,d.h,d.x,d.y,d.rotation,d.scale,mirror=d.mirrors.Length}),mapped=KeyMap.ToVk.Count}));
             return success?0:1;
         }catch(Exception e){File.WriteAllText(file,e.ToString());return 2;}
         finally{try{temp.Delete(true);}catch{}}
@@ -134,6 +136,7 @@ sealed class Program : Application {
             return 2;
         }
         if(!owns&&replacing)return 5;
+        if(!owns&&args.Contains(ShellLinks.Background))return 0;
         if(!owns&&!(staged?LocalUpdate.Migrate(args,singleton,out previous):OfferSwitch(singleton))){
             try{using var open=EventWaitHandle.OpenExisting(@"Local\ScreenWeave_Open_1");open.Set();}catch{}
             return 0;
@@ -150,6 +153,9 @@ sealed class Program : Application {
         using var explorer=new CancellationTokenSource();
         try{
             app.Initialize();
+            if(previous!=null&&ShellLinks.LoginOwned(ShellLinks.LoginPath(),previous)
+                &&!ShellLinks.Login(ShellLinks.LoginPath(),Environment.ProcessPath!,true,previous))
+                app.Notice("登录启动项未能随版本更新，请在键鼠共享中检查");
             if(selection!=null)app.Dispatcher.BeginInvoke(()=>app.ChooseFromMenu(selection));
             else if(!replacing&&!args.Contains("--background"))app.Open();
             ExplorerSend.Listen((request,stop)=>app.Dispatcher.InvokeAsync(()=>app.ReceiveExplorer(request),
@@ -180,13 +186,33 @@ sealed class Program : Application {
         SystemEvents.SessionSwitch+=SessionChanged;
         Core.Send(new{op="receiver_ready",enabled=true,native_ack=true});
         shortcuts=DeviceShortcuts.Installed();
-        Core.Listen(Dispatcher,ProcessEvent);Refresh();
+        Refresh();Core.Listen(Dispatcher,Input.Native,ProcessEvent);
         localUpdate=LocalUpdate.Listen(Dispatcher,()=>!closing&&sendMenu==null&&!fileReader.Busy&&LocalUpdate.Idle(Core.Send(new{op="state"})),()=>Shutdown());
+    }
+    internal static bool LoginEnabled=>ShellLinks.LoginOwned(ShellLinks.LoginPath(),Environment.ProcessPath!);
+    internal static bool StartupDisabled{
+        get{
+            try{
+                // Respect a Task Manager override. Only Windows changes this value.
+                const string key=@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
+                return Microsoft.Win32.Registry.GetValue(key,"屏间.lnk",null) is byte[] flags&&flags.Length>0&&flags[0] is 3 or 7;
+            }catch{return false;}
+        }
+    }
+    internal void SetLogin(bool enabled){
+        var changed=ShellLinks.Login(ShellLinks.LoginPath(),Environment.ProcessPath!,enabled,"");
+        desk?.RefreshState();
+        if(!changed)Notice("无法更改登录启动项。请检查启动文件夹中的同名快捷方式。");
+        else if(enabled&&StartupDisabled)Notice("Windows 已禁用此启动项，请在系统「设置 → 应用 → 启动」中允许屏间。");
     }
     void BuildMenu(Forms.ContextMenuStrip menu){
         menu.Items.Clear();
         menu.Items.Add("屏间 · "+State.S("status")).Enabled=false;
         menu.Items.Add("打开屏间",null,(_,_)=>Open());
+        bool login=LoginEnabled;
+        var startup=new Forms.ToolStripMenuItem("登录后在托盘运行"){Checked=login};
+        startup.Click+=(_,_)=>SetLogin(!login);
+        menu.Items.Add(startup);
         menu.Items.Add(State.B("active")?"暂停共享":"恢复共享",null,(_,_)=>Toggle());
         if(State.B("source")&&Map.B("mouse")){
             var locked=State.B("cursor_locked");
@@ -336,21 +362,7 @@ sealed class Program : Application {
                 break;
             case "changed":Refresh();break;
             case "agent_scan":AgentAccess.Scan(Core,e);break;
-            case "native_enter":
-                nativeAccepted=State.B("can_receive") && !e.B("login") && Map.S("epoch")==e.S("epoch")
-                    && Input.ReadyForInput() && Core.Send(new{op="native_confirm",token=e["token"]?.GetValue<ulong>()}).B("ok");
-                break;
-            case "native_poll":
-                if(nativeAccepted && Input.ReadyForInput())
-                    Core.Send(new{op="native_alive",token=e["token"]?.GetValue<ulong>()});
-                break;
-            case "native_late":
-                nativeAccepted=false;Input.Release();
-                Core.Send(new{op="receiver_ready",enabled=false,reason="stale"});
-                Core.Send(new{op="receiver_ready",enabled=true});break;
-            case "motion":if(nativeAccepted||e.B("warp"))Input.Move(e.D("x"),e.D("y"));break;
-            case "input":if(nativeAccepted)Input.Apply(e);break;
-            case "release":nativeAccepted=false;State["remote"]=false;Input.Release();break;
+            case "release":State["remote"]=false;break;
             case "focus":
                 State["remote"]=e.B("remote");State["focus"]=e.S("to");
                 if(e.B("remote") && Peers.Any(d=>d.S("id")==e.S("to")&&d.O("info").B("locked")&&d.O("info").S("login_session").Length>0))
@@ -358,8 +370,6 @@ sealed class Program : Application {
                         tray?.ShowBalloonTip(2500,"屏间 · 平板已锁屏","仅鼠标可用。按住左键上滑，手动操作系统界面。Ctrl + Alt + Esc 收回控制。",Forms.ToolTipIcon.Info);
                     else tray?.ShowBalloonTip(2500,"屏间 · Mac 已锁屏","请先确认 Mac 上的指针能移动，再手动输入。Ctrl + Alt + Esc 可收回控制。",Forms.ToolTipIcon.Info);
                 break;
-            case "capture":
-                Input.Capture(e.B("enabled"));break;
             case "invalidate":Board.Invalidate(e.B("clipboard_only"));break;
             case "identify":Displays.Identify(State);break;
             case "read_clipboard":Board.Read(e);break;

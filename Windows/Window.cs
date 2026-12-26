@@ -178,7 +178,11 @@ sealed partial class DeskWindow : Window {
                 BorderBrush=key(s)==selected?Accent:Brushes.Transparent,BorderThickness=new(key(s)==selected?2:0),Cursor=app.Leader?Cursors.SizeAll:Cursors.Arrow};
             Canvas.SetLeft(tile,x);Canvas.SetTop(tile,y);canvas.Children.Add(tile);
             Point start=new();bool held=false;
-            tile.MouseLeftButtonDown+=(_,e)=>{selected=key(s);start=e.GetPosition(canvas);held=true;dragging=true;tile.CaptureMouse();Panel.SetZIndex(tile,10);};
+            tile.MouseLeftButtonDown+=(_,e)=>{
+                selected=key(s);
+                if(!app.Leader||!tile.CaptureMouse()){RefreshState();return;}
+                start=e.GetPosition(canvas);held=true;dragging=true;Panel.SetZIndex(tile,10);
+            };
             tile.MouseMove+=(_,e)=>{if(held&&app.Leader){var delta=e.GetPosition(canvas)-start;Canvas.SetLeft(tile,x+delta.X);Canvas.SetTop(tile,y+delta.Y);}};
             tile.MouseLeftButtonUp+=(_,e)=>{
                 if(!held)return;var dp=e.GetPosition(canvas)-start;held=false;dragging=false;tile.ReleaseMouseCapture();
@@ -242,6 +246,9 @@ sealed partial class DeskWindow : Window {
         }
         input.Children.Add(Row("适配编辑快捷键","将 Mac 的 Command 键适配为 Windows 的 Ctrl 键",Pref("adapt_keys","快捷键"),"\uE765","#625CD9",true));
         stack.Children.Add(Card(input));
+        bool login=Program.LoginEnabled;
+        stack.Children.Add(Card(Row("开机自启",login&&Program.StartupDisabled?"Windows 已禁用，请在系统的「启动应用」中允许屏间":"登录 Windows 后在托盘运行，不弹出窗口",
+            Toggle("开机自启",login,app.SetLogin),"\uE7E8","#138F81")));
         stack.Children.Add(Card(Row("鼠标与快捷键","设置侧键、拇指轮和拇指托手势",UI.Button("打开",()=>Navigate(4),false,true),"\uE962","#357BD7")));
         Details(stack,"切屏选项",showSharing,()=>showSharing=!showSharing);
         if(showSharing){

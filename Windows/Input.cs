@@ -32,7 +32,9 @@ sealed partial class Input : IDisposable {
     readonly LocalMouseButtons localButtons=new();
     [DllImport("user32")]static extern IntPtr GetForegroundWindow();
     readonly Hook mouseFn,keyboardFn;
-    bool closing;
+    volatile bool closing;
+    bool accepted;
+    string receiveEpoch="";
     void OnUI(Action action)=>ui.BeginInvoke(action,DispatcherPriority.Input);
     void Notice(string text)=>OnUI(()=>Notify?.Invoke(text));
     IntPtr mouseTap,keyTap;
@@ -72,16 +74,43 @@ sealed partial class Input : IDisposable {
         }
         if(!mouse){monitor.Stop();previousSample=null;lastForeground=IntPtr.Zero;}
         Profiles.Watch(mouse);
+        string epoch=l.S("epoch");
         loop.Run(()=>{
+            if(accepted&&(!receive||receiveEpoch!=epoch)){accepted=false;ReleaseAll();}
+            receiveEpoch=epoch;
             enabled=send;mouseSharing=mouse;receiving=receive;
             if(!enabled&&!receiving&&!paste){StopHooks();return;}
             InstallHooks();
         });
     }
-    internal bool ReadyForInput(){
-        bool ready=false;
-        loop.Run(()=>ready=receiving && !captured && !closing);
-        return ready;
+    internal void Native(JsonObject e,long queued){
+        if(closing)return;
+        loop.Run(()=>{
+            if(closing)return;
+            string kind=e.S("kind");
+            if(Environment.TickCount64-queued>450 && (kind=="input"||kind=="motion"&&!e.B("warp"))){
+                accepted=false;ReleaseAll();
+                engine.Send(new{op="receiver_ready",enabled=false,reason="stale"});
+                engine.Send(new{op="receiver_ready",enabled=true});
+                return;
+            }
+            switch(kind){
+                case "native_enter":
+                    accepted=receiving&&!captured&&!e.B("login")&&receiveEpoch.Length>0&&receiveEpoch==e.S("epoch")
+                        &&engine.Send(new{op="native_confirm",token=e["token"]?.GetValue<ulong>()}).B("ok");
+                    break;
+                case "native_poll":
+                    if(accepted&&receiving&&!captured)
+                        engine.Send(new{op="native_alive",token=e["token"]?.GetValue<ulong>()});
+                    break;
+                case "motion":
+                    if((accepted&&receiving)||e.B("warp"))MoveCursor(e.D("x"),e.D("y"));
+                    break;
+                case "input":if(accepted)ApplyInput(e);break;
+                case "capture":SetCapture(e.B("enabled")&&mouseSharing);break;
+                case "release":accepted=false;ReleaseAll();break;
+            }
+        });
     }
     void InstallHooks(){
         if(keyTap==IntPtr.Zero)keyTap=SetWindowsHookExW(13,keyboardFn,GetModuleHandle(null),0);
@@ -255,7 +284,6 @@ sealed partial class Input : IDisposable {
         }catch{engine.Input(4);}
         return CallNextHookEx(IntPtr.Zero,n,w,l);
     }
-    public void Capture(bool begin)=>loop.Run(()=>SetCapture(begin));
     void SetCapture(bool begin){
         if(begin==captured)return;
         Interlocked.Increment(ref routeGeneration);
@@ -279,7 +307,6 @@ sealed partial class Input : IDisposable {
             if(receiving||captured){receiving=false;engine.Input(4);Notice("当前窗口拒绝输入，共享已暂停");}
         }
     }
-    public void Move(double x,double y)=>loop.Run(()=>MoveCursor(x,y));
     void MoveCursor(double x,double y){
         int ox=GetSystemMetrics(76),oy=GetSystemMetrics(77),cw=GetSystemMetrics(78),ch=GetSystemMetrics(79);
         if(cw<2||ch<2)return;
@@ -315,7 +342,6 @@ sealed partial class Input : IDisposable {
         if(n==0)return;
         Inject(new(){type=0,mouse=new(){flags=flag,data=unchecked((uint)n),extra=new UIntPtr(Signature)}});
     }
-    public void Apply(JsonObject e)=>loop.Run(()=>ApplyInput(e));
     void ApplyInput(JsonObject e){
         if(!receiving)return;
         switch(e.S("action")){
@@ -324,13 +350,13 @@ sealed partial class Input : IDisposable {
             case "scroll":Scroll(e.D("dx"),ref residualX,0x1000);Scroll(e.D("dy"),ref residualY,0x0800);break;
         }
     }
-    public void Release()=>loop.Run(ReleaseAll);
     void ReleaseAll(){
         foreach(var c in buttons.ToArray())Button(c,false);
         foreach(var c in keys.ToArray())Key(c,false,false);
         buttons.Clear();keys.Clear();translated.Clear();SetCapture(false);
     }
     void StopHooks(){
+        accepted=false;
         Interlocked.Increment(ref routeGeneration);
         localButtons.Clear();
         if(keyTap!=IntPtr.Zero)UnhookWindowsHookEx(keyTap);if(mouseTap!=IntPtr.Zero)UnhookWindowsHookEx(mouseTap);

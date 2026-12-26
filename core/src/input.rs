@@ -88,6 +88,51 @@ pub(crate) struct WakeAttempt {
     until: Instant,
     announced: bool,
 }
+// Only resist a reversal across the exact seam we just crossed, and only
+// for a shallow landing. Count signed travel, including deltas clipped by
+// the desktop, so slow deliberate returns work without waiting on a timer.
+struct SeamReturn {
+    source: usize,
+    landed: usize,
+    toward_source: Point,
+    travel: f64,
+    entered: Instant,
+}
+impl SeamReturn {
+    fn new(map: &[Screen], source: usize, hit: Passage) -> Option<Self> {
+        let a = map.get(source)?;
+        let b = map.get(hit.index)?;
+        if a.node == b.node || !a.adjacent(b) {
+            return None;
+        }
+        let (x, y, inset) = if a.right() == b.x {
+            (-1., 0., hit.point.x - f64::from(b.x))
+        } else if a.x == b.right() {
+            (1., 0., f64::from(b.right()) - hit.point.x)
+        } else if a.bottom() == b.y {
+            (0., -1., hit.point.y - f64::from(b.y))
+        } else {
+            (0., 1., f64::from(b.bottom()) - hit.point.y)
+        };
+        (inset < 5.).then(|| Self {
+            source,
+            landed: hit.index,
+            toward_source: Point { x, y },
+            travel: 0.,
+            entered: Instant::now(),
+        })
+    }
+    fn filter(&mut self, index: usize, dx: f64, dy: f64, hit: &Passage) -> Option<bool> {
+        if index != self.landed
+            || self.entered.elapsed() >= Duration::from_millis(170)
+            || (hit.crossed && hit.index != self.source)
+        {
+            return None;
+        }
+        self.travel += self.toward_source.x * dx + self.toward_source.y * dy;
+        (self.travel.abs() < 7.).then_some(hit.crossed)
+    }
+}
 #[derive(Default)]
 pub struct Router {
     pub at: Option<usize>,
@@ -116,6 +161,7 @@ pub struct Router {
     pub cursor_locked: bool,
     scroll_down: bool,
     pub(crate) edge_wait: Option<EdgeWait>,
+    seam_return: Option<SeamReturn>,
     pub(crate) wake_attempt: Option<WakeAttempt>,
 }
 impl Router {
@@ -323,7 +369,7 @@ impl State {
                 self.wake_from_edge(&to.node.clone());
             }
         } else if self.can_input(&to.node) {
-            self.transition(layout.screens[wait.from].node.clone(), wait.hit);
+            self.transition(wait.from, wait.hit);
             self.refresh_hook_route();
         }
     }
@@ -541,6 +587,13 @@ impl State {
             self.saved.prefs.corner_size,
             |n| self.can_input(n) || self.can_wake(n) || self.can_signal_sleeping(n),
         );
+        if let Some(guard) = &mut self.router.seam_return {
+            match guard.filter(index, mx, my, &hit) {
+                Some(true) => hit = advance(&l.screens, index, pos, mx, my, |_| false),
+                Some(false) => (),
+                None => self.router.seam_return = None,
+            }
+        }
         let destination = &l.screens[hit.index].node;
         if self
             .router
@@ -595,7 +648,6 @@ impl State {
             return remote;
         }
         let old = &l.screens[index];
-        let from = old.node.clone();
         if !remote && !hit.crossed {
             // An OS-internal seam that was moved on the shared map must not
             // leak through into the native neighbor on an unconnected segment.
@@ -615,7 +667,7 @@ impl State {
             }
             return false;
         }
-        self.transition(from, hit)
+        self.transition(index, hit)
     }
     fn cycle_device(&mut self, forward: bool) -> bool {
         if !self.source()
@@ -651,7 +703,7 @@ impl State {
         let index = order[(pos + if forward { 1 } else { order.len() - 1 }) % order.len()].0;
         let s = &self.saved.layout.screens[index];
         self.transition(
-            here,
+            order[pos].0,
             crate::geometry::Passage {
                 index,
                 crossed: true,
@@ -662,7 +714,8 @@ impl State {
             },
         )
     }
-    fn transition(&mut self, from: Id, hit: crate::geometry::Passage) -> bool {
+    fn transition(&mut self, source: usize, hit: Passage) -> bool {
+        let from = self.saved.layout.screens[source].node.clone();
         let remote = self.router.remote(self);
         let next = &self.saved.layout.screens[hit.index];
         let to = next.node.clone();
@@ -671,6 +724,9 @@ impl State {
             return true;
         }
         let next = next.clone();
+        if hit.crossed {
+            self.router.seam_return = SeamReturn::new(&self.saved.layout.screens, source, hit);
+        }
         if changed {
             if remote {
                 self.emit("leave", 0, false, 0., 0., false);

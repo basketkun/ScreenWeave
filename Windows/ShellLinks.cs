@@ -44,9 +44,67 @@ internal static class ShellLinks {
         dynamic link=shell.CreateShortcut(path);
         try{
             link.TargetPath=exe;link.Arguments=arguments;link.WorkingDirectory=Path.GetDirectoryName(exe);
-            link.Description=arguments.StartsWith(Direct+" ",StringComparison.Ordinal)?Owner:"屏间 · ScreenWeave";
+            link.Description=arguments==Background?LoginOwner:arguments.StartsWith(Direct+" ",StringComparison.Ordinal)?Owner:"屏间 · ScreenWeave";
             link.IconLocation=exe+",0";link.Save();
         }finally{Marshal.FinalReleaseComObject(link);Marshal.FinalReleaseComObject(shell);}
+    }
+    public const string Background="--background";
+    const string LoginOwner="屏间 · 登录后在托盘运行";
+    public static string LoginPath(){
+        var folder=Environment.GetFolderPath(Environment.SpecialFolder.Startup);
+        return String.IsNullOrWhiteSpace(folder)?"":Path.Combine(folder,"屏间.lnk");
+    }
+    // Only an exact shortcut created by this copy (or the verified previous
+    // build) belongs to us. A matching file name alone proves nothing.
+    public static bool LoginOwned(string path,string exe){
+        try{
+            if(String.IsNullOrEmpty(exe)||!File.Exists(path)||(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)return false;
+            dynamic shell=Shell();
+            dynamic link=shell.CreateShortcut(path);
+            try{
+                return Same.Equals((string)link.TargetPath,exe)&&(string)link.Arguments==Background
+                    &&(string)link.Description==LoginOwner;
+            }finally{Marshal.FinalReleaseComObject(link);Marshal.FinalReleaseComObject(shell);}
+        }catch{return false;}
+    }
+    public static bool Login(string path,string exe,bool enabled,string previous){
+        try{
+            if(String.IsNullOrEmpty(path)||String.IsNullOrEmpty(exe)||Directory.Exists(path))return false;
+            bool exists=File.Exists(path);
+            if(exists&&LoginOwned(path,exe)){
+                if(!enabled)File.Delete(path);
+                return enabled==File.Exists(path);
+            }
+            if(exists&&(!enabled||!LoginOwned(path,previous)))return false;
+            if(!enabled)return !exists;
+            if(!File.Exists(exe))return false;
+            var dir=Path.GetDirectoryName(path);
+            if(dir==null||dir.Length==0)return false;
+            var temp=Path.Combine(dir,".screenweave-"+Guid.NewGuid().ToString("N")+".lnk");
+            try{
+                Shortcut(temp,exe,Background);
+                if(!LoginOwned(temp,exe))return false;
+                if(exists){
+                    if(!LoginOwned(path,previous))return false;
+                    File.Replace(temp,path,null);
+                }else File.Move(temp,path);
+            }finally{if(File.Exists(temp))File.Delete(temp);}
+            return LoginOwned(path,exe);
+        }catch{return false;}
+    }
+    public static bool LoginTest(string folder,string exe){
+        var path=Path.Combine(folder,"startup-test.lnk");
+        var other=Path.Combine(folder,"previous.exe");
+        if(File.Exists(other)||File.Exists(path))return false;
+        File.WriteAllBytes(other,new byte[]{0});
+        try{
+            if(!Login(path,other,true,"")||!Login(path,other,true,"")||!LoginOwned(path,other)
+                ||Login(path,exe,false,"")||Login(path,exe,true,"")||!LoginOwned(path,other)
+                ||!Login(path,exe,true,other)||!LoginOwned(path,exe)||!Login(path,exe,false,"")
+                ||File.Exists(path)||!Login(path,exe,false,""))return false;
+            Shortcut(path,exe,Manual);
+            return !Login(path,exe,true,"")&&!Login(path,exe,false,"")&&ManualLink(path,exe,false);
+        }finally{File.Delete(path);File.Delete(other);}
     }
     public static bool ManualLink(string path,string exe,bool install){
         try{
