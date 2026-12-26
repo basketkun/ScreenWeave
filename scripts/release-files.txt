@@ -62,7 +62,10 @@ LICENSE
 README.md
 SECURITY.md
 Windows/AdminInput.cs
+Windows/AdminReceiver.cs
+Windows/AdminRecovery.cs
 Windows/AdminSession.cs
+Windows/AdminWriter.cs
 Windows/Agent.cs
 Windows/ClipboardBridge.cs
 Windows/DesktopGuard.cs
@@ -73,8 +76,12 @@ Windows/ExplorerSend.cs
 Windows/IdleCursor.cs
 Windows/Input.cs
 Windows/InputLoop.cs
+Windows/InputPackage.cs
+Windows/InputRegistration.cs
 Windows/Installer/Beacon.cs
 Windows/Installer/ExplorerProbe.cs
+Windows/Installer/InputHost.cs
+Windows/Installer/InputHost.proj
 Windows/Installer/Setup.cs
 Windows/Keys.cs
 Windows/LinkViews.cs

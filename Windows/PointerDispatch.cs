@@ -1,50 +1,9 @@
 using System;
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 
 namespace ScreenWeave;
 
-// Win32 routes a key to the foreground queue. A mouse press can activate a
-// different window, and capture owns the drag even outside that window.
-// Both ends of the local link resolve this independently on the user desktop.
 sealed partial class Input {
-    [StructLayout(LayoutKind.Sequential)]
-    struct GuiThreadInfo {
-        public uint size,flags;
-        public IntPtr active,focus,capture,menuOwner,moveSize,caret;
-        public ClipRect caretRect;
-    }
-    [DllImport("user32")]static extern bool GetGUIThreadInfo(uint thread,ref GuiThreadInfo info);
-    [DllImport("user32")]static extern IntPtr WindowFromPoint(Point point);
-    [DllImport("user32")]static extern IntPtr GetAncestor(IntPtr window,uint kind);
-
-    static IntPtr ChooseWindow(ActionKind kind,bool drag,IntPtr foreground,IntPtr hit,IntPtr capture,IntPtr moveSize){
-        if(foreground==IntPtr.Zero||kind==ActionKind.Reset)return IntPtr.Zero;
-        if(kind==ActionKind.Key||kind==ActionKind.Position&&!drag)return foreground;
-        if(drag){
-            if(moveSize!=IntPtr.Zero)return moveSize;
-            if(capture!=IntPtr.Zero)return capture;
-        }
-        return hit!=IntPtr.Zero?hit:foreground;
-    }
-    static IntPtr InputWindow(ActionKind kind,bool drag,Point? requested=null){
-        var front=GetForegroundWindow();
-        if(front==IntPtr.Zero||kind==ActionKind.Key||kind==ActionKind.Position&&!drag)return front;
-        var gui=new GuiThreadInfo{size=(uint)Marshal.SizeOf<GuiThreadInfo>()};
-        if(drag&&!GetGUIThreadInfo(0,ref gui))gui=default;
-        // A queued move can still be in the pipe when the next click is
-        // enqueued. Resolve the intended point on the sending side. The
-        // receiver independently checks the actual cursor after that move.
-        var hit=requested is {} aim?WindowFromPoint(aim):
-            GetCursorPos(out var p)?WindowFromPoint(p):IntPtr.Zero;
-        var chosen=ChooseWindow(kind,drag,front,hit,gui.capture,gui.moveSize);
-        // Normalize child handles without crossing a process boundary.
-        var root=GetAncestor(chosen,2); // GA_ROOT
-        return root!=IntPtr.Zero&&root!=chosen&&GetWindowThreadProcessId(chosen,out var a)!=0
-            &&GetWindowThreadProcessId(root,out var b)!=0&&a==b?root:chosen;
-    }
-    static bool SameOwner(uint before,uint after)=>before!=0&&before==after;
-
     // Tencent's Android host consumes whole wheel detents. Keep high
     // resolution deltas everywhere else, including the local thumb wheel.
     struct WheelAxis {

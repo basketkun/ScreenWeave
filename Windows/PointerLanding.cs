@@ -38,11 +38,6 @@ sealed partial class Input {
         }catch{return false;}
     }
 
-    [DllImport("user32")]static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
-    [DllImport("kernel32")]static extern IntPtr OpenProcess(uint access,bool inherit,uint pid);
-    [DllImport("kernel32")]static extern bool CloseHandle(IntPtr h);
-    [DllImport("advapi32")]static extern bool OpenProcessToken(IntPtr p,uint access,out IntPtr token);
-    [DllImport("advapi32")]static extern bool GetTokenInformation(IntPtr token,int info,out uint value,uint size,out uint used);
     static bool HigherForeground(IntPtr window){
         if(window==IntPtr.Zero||GetWindowThreadProcessId(window,out uint pid)==0||pid==Environment.ProcessId)return false;
         return HigherProcess(pid);
@@ -139,7 +134,7 @@ sealed partial class Input {
             if(closing)return;
             Report(outcome);
             if(outcome=="confirmed")Notice(AdminEnabled&&!AdminActive?
-                "需要继续操作管理员窗口时，点上方的「本次允许」":"已切回屏间。移开边缘后再推一次即可进入 Windows");
+                "需要操作管理员窗口时，可在上方允许键鼠控制":"已切回屏间。移开边缘后再推一次即可进入 Windows");
             if(outcome=="refused")Notice("Windows 未允许切换。请在电脑上切回普通窗口，再碰边");
         }catch(Exception){Report("refused");}
     }

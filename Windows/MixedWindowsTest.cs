@@ -48,7 +48,7 @@ sealed partial class Input {
         var receiver=new Receiver(desktop);
         byte[] buffer=new byte[Packet.Size];
         foreach(var step in PipeCases()){
-            pipe.ReadExactly(buffer);
+            ReadPacket(pipe,buffer);
             var packet=Packet.Read(buffer);
             if((packet with {Time=0})!=step.packet)return false;
             desktop.Front=step.front;desktop.hit=step.hit;
@@ -61,9 +61,13 @@ sealed partial class Input {
         var normal=TestDesktop.Normal;var admin=TestDesktop.Admin;
         var desk=new TestDesktop();var receiver=new Receiver(desk);
         bool Dispatch(ActionKind kind,int a,int b,WindowIdentity to,long age=0){
-            var msg=new Packet(kind,a,b,to.Window.ToInt64(),to.Pid,Environment.TickCount64-age);
-            Span<byte> buf=stackalloc byte[Packet.Size];msg.Write(buf);
+            var msg=new Packet(kind,a,b,to.Window.ToInt64(),to.Pid,GetTickCount64()-age);
+#if SW_INPUT_HOST
+            return receiver.Apply(msg);
+#else
+            var buf=new byte[Packet.Size];msg.Write(buf);
             return receiver.Apply(Packet.Read(buf));
+#endif
         }
         bool Button(WindowIdentity s,bool down)=>Dispatch(ActionKind.Button,1,down?1:0,s);
         bool Move(WindowIdentity s)=>Dispatch(ActionKind.Position,128,320,s);

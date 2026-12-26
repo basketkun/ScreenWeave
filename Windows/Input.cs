@@ -10,27 +10,17 @@ using System.Windows.Threading;
 namespace ScreenWeave;
 
 sealed partial class Input : IDisposable {
-    internal const ulong Signature=0x535745415645;
-    [StructLayout(LayoutKind.Sequential)]struct Point{public int X,Y;}
     [StructLayout(LayoutKind.Sequential)]struct MouseHook{public Point p;public uint data,flags,time;public UIntPtr extra;}
     [StructLayout(LayoutKind.Sequential)]struct KeyboardHook{public uint vk,scan,flags,time;public UIntPtr extra;}
-    [StructLayout(LayoutKind.Sequential)]struct MouseInput{public int x,y;public uint data,flags,time;public UIntPtr extra;}
-    [StructLayout(LayoutKind.Sequential)]struct KeyInput{public ushort vk,scan;public uint flags,time;public UIntPtr extra;}
-    [StructLayout(LayoutKind.Explicit,Size=40)]struct NativeInput{[FieldOffset(0)]public uint type;[FieldOffset(8)]public MouseInput mouse;[FieldOffset(8)]public KeyInput key;}
     delegate IntPtr Hook(int n,IntPtr msg,IntPtr data);
     [DllImport("user32",SetLastError=true)]static extern IntPtr SetWindowsHookExW(int kind,Hook proc,IntPtr module,uint thread);
     [DllImport("user32")]static extern bool UnhookWindowsHookEx(IntPtr h);
     [DllImport("user32")]static extern IntPtr CallNextHookEx(IntPtr h,int n,IntPtr w,IntPtr l);
     [DllImport("kernel32",CharSet=CharSet.Unicode)]static extern IntPtr GetModuleHandle(string? name);
-    [DllImport("user32")]static extern bool GetCursorPos(out Point p);
-    [DllImport("user32")]static extern int GetSystemMetrics(int which);
     [DllImport("user32")]static extern short GetAsyncKeyState(int key);
-    [DllImport("user32")]static extern uint SendInput(uint count,NativeInput[] ev,int size);
-    [DllImport("user32")]static extern uint MapVirtualKeyW(uint key,uint kind);
     readonly InputLoop loop=new();
     readonly MouseHookHealth health=new();
     readonly LocalMouseButtons localButtons=new();
-    [DllImport("user32")]static extern IntPtr GetForegroundWindow();
     readonly Hook mouseFn,keyboardFn;
     volatile bool closing;
     bool accepted;
@@ -48,7 +38,6 @@ sealed partial class Input : IDisposable {
     int routeGeneration;
     Rect[] panels=Array.Empty<Rect>();
     [DllImport("user32")]static extern int GetMessageTime();
-    [StructLayout(LayoutKind.Sequential)]struct ClipRect{public int left,top,right,bottom;}
     [DllImport("user32")]static extern bool GetClipCursor(out ClipRect clip);
     static bool FreeDesktop(){
         if(!GetClipCursor(out var clip))return false;
@@ -314,20 +303,6 @@ sealed partial class Input : IDisposable {
     void MoveCursor(double x,double y){
         if(!SendPosition(x,y)&&captured)engine.Input(4);
     }
-    static bool SendPosition(double x,double y){
-        int ox=GetSystemMetrics(76),oy=GetSystemMetrics(77),cw=GetSystemMetrics(78),ch=GetSystemMetrics(79);
-        if(cw<2||ch<2)return false;
-        int norm(double value,int origin,int size)=>(int)Math.Clamp(Math.Round((value-origin+0.5)*65536/size),0,65535);
-        var move=new NativeInput{type=0,mouse=new(){x=norm(x,ox,cw),y=norm(y,oy,ch),flags=0x8000|0x4000|1,extra=new UIntPtr(Signature)}};
-        return SendInput(1,new[]{move},Marshal.SizeOf<NativeInput>())==1;
-    }
-    static NativeInput KeyPacket(int vk,bool down){
-        int key=vk==0x10d?13:vk;bool ext=vk==0x10d||vk is 91 or 92 or 93 or 111 or 144 or 163 or 165 or 44 or 45 or 46 || (vk>=33&&vk<=40);
-        ushort scan=(ushort)MapVirtualKeyW((uint)key,0);
-        uint flags=(down?0u:2u)|(ext?1u:0u);
-        if(scan!=0&&key<166){flags|=8;key=0;}
-        return new(){type=1,key=new(){vk=(ushort)key,scan=scan,flags=flags,extra=new UIntPtr(Signature)}};
-    }
     void RawKey(int vk,bool down)=>Inject(KeyPacket(vk,down));
     void PhysicalInput(ActionKind kind,int code,int value,NativeInput packet,IntPtr window=default){
         var sent=ForwardAdmin(kind,code,value,window);
@@ -342,16 +317,11 @@ sealed partial class Input : IDisposable {
         if(down ? !buttons.Add(code) : !buttons.Remove(code))return;
         PhysicalInput(ActionKind.Button,code,down?1:0,ButtonPacket(code,down));
     }
-    static NativeInput ButtonPacket(int code,bool down){
-        uint f=code switch{1=>down?2u:4u,2=>down?8u:16u,3=>down?32u:64u,_=>down?128u:256u};
-        return new(){type=0,mouse=new(){flags=f,data=(uint)Math.Max(0,code-3),extra=new UIntPtr(Signature)}};
-    }
     void Scroll(double d,ref double frac,uint flag){
         frac+=Math.Clamp(d,-100,100)*120;int n=(int)frac;frac-=n;
         if(n==0)return;
         Inject(WheelPacket(n,flag));
     }
-    static NativeInput WheelPacket(int n,uint flag)=>new(){type=0,mouse=new(){flags=flag,data=unchecked((uint)n),extra=new UIntPtr(Signature)}};
     void ApplyInput(JsonObject e){
         if(!receiving)return;
         if(e.S("action")=="scroll"||e.S("action")=="button"&&e.B("down")){

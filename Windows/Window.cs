@@ -39,22 +39,33 @@ sealed partial class DeskWindow : Window {
         if(host?.AdminEnabled==false||app.State.B("source")||!app.State.B("active"))return;
         if(!app.Peers.Any(d=>d.B("online")&&!d.B("temporary")&&d.S("os") is "macOS" or "Windows"))return;
         bool live=host?.AdminActive==true,waiting=host?.AdminPending==true;
-        string title=live?"管理员窗口控制已授权":waiting?"请在 Windows 上确认":blockedHint?
-            "管理员窗口挡住了鼠标":"需要控制管理员窗口？";
-        string help=live?"切屏和重连无需再次确认。退出屏间后授权结束。":waiting?
-            "确认后再从相邻屏幕移入。取消后仍可操作普通窗口。":blockedHint?
-            "已收回键鼠。允许后重新碰边，或切到普通窗口继续。":
-            "普通窗口可直接穿屏。控制管理员窗口只需本次运行确认一次。";
+        string title=live||waiting||host?.AdminSaved==true?host!.AdminLabel:blockedHint?
+            "管理员窗口挡住了鼠标":"控制管理员窗口";
+        string help=live?host!.AdminContinuous?"随屏间启动，退出即停。系统确认框仍需在本机操作。":
+            "本次退出后结束。选择持续允许，下次打开屏间会自动恢复。":
+            waiting?"普通窗口仍可使用。系统提示请在这台电脑上确认。":
+            host?.AdminNeedsConfirm==true?"确认新版后自动恢复。普通窗口可直接使用。":
+            host?.AdminSaved==true?"可以重新连接组件，不需要重新授权。":
+            "首次在本机确认，重开屏间后自动恢复。仅用于已配对电脑的键鼠。";
+        stack.Children.Add(Card(Row(title,help,AdminButtons(host),"\uE72E",blockedHint&&!live?"#CB6A12":"#2465CF")));
+    }
+    static StackPanel AdminButtons(Input? input){
         var actions=Stack(true);
-        if(blockedHint&&!live&&!waiting)actions.Children.Add(UI.Button("暂不",()=>{blockedHint=false;RefreshState();},false,true));
-        if(!waiting){
-            var action=UI.Button(live?"结束授权":"本次允许",()=>{
-                if(live)host?.EndAdmin();else host?.RequestAdmin();
-            },blockedHint&&!live,true);
-            action.IsEnabled=host!=null;
-            actions.Children.Add(action);
+        if(input?.AdminPending==true)return actions;
+        void Add(string text,Action run,bool primary=false){
+            var button=UI.Button(text,run,primary,true);
+            button.IsEnabled=input!=null;
+            if(actions.Children.Count>0)button.Margin=new(8,0,0,0);
+            actions.Children.Add(button);
         }
-        stack.Children.Add(Card(Row(title,help,actions,"\uE72E",blockedHint&&!live?"#CB6A12":"#2465CF")));
+        if(input?.AdminContinuous==true)Add("关闭",()=>input.StopAdmin());
+        else{
+            if(input?.AdminActive==true)Add("结束本次",()=>input.StopAdmin());
+            else Add("仅本次",()=>input?.RequestOnce());
+            Add(input?.AdminNeedsConfirm==true?"重新确认":input?.AdminSaved==true?"重新连接":"持续允许",
+                ()=>input?.RequestContinuous(),true);
+        }
+        return actions;
     }
     static readonly string[] titles={"屏幕排列","键盘与鼠标","文件传输","设备与权限","鼠标与快捷键","剪贴板","Agent"};
     static readonly string[] icons={"\uE7F4","\uE713","\uE8B7","\uE72E","\uE962","\uE77F","\uE7C9"};
@@ -288,15 +299,14 @@ sealed partial class DeskWindow : Window {
         var admin=Stack();
         var inputHost=app.Input;
         bool available=inputHost?.AdminEnabled??true;
-        bool authorized=inputHost?.AdminActive==true;
         bool pending=inputHost?.AdminPending==true;
-        admin.Children.Add(Row("控制管理员窗口",!available?"只控制普通窗口":authorized?"本次已授权 · 退出屏间即结束":pending?"请在这台电脑上确认 Windows 提示":"已开启 · 每次运行只在首次需要时确认，切屏和重连不用重复授权",
+        admin.Children.Add(Row("控制管理员窗口",inputHost?.AdminLabel??"首次在本机确认，以后随屏间自动恢复",
             Toggle("控制管理员窗口",available,v=>inputHost?.SetAdminEnabled(v),inputHost!=null),"\uE72E","#2465CF"));
-        if(available&&!pending){
-            var button=UI.Button(authorized?"结束授权":"本次允许",()=>{if(authorized)inputHost?.EndAdmin();else inputHost?.RequestAdmin();},!authorized,true);
-            button.IsEnabled=inputHost!=null;
-            admin.Children.Add(Row("仅共享键鼠","Windows 系统确认框仍需在本机操作。文件和 Agent 权限不变。",button,border:true));
-        }
+        if(available&&!pending&&inputHost?.AdminContinuous!=true)
+            admin.Children.Add(Row("允许已配对电脑的键鼠","持续允许后自动恢复。系统确认框仍需在本机操作。",AdminButtons(inputHost),border:true));
+        if(inputHost?.AdminSaved==true&&!pending)
+            admin.Children.Add(Row("键鼠组件","关闭可随时恢复。移除后再次启用需重新确认。文件和 Agent 权限不变。",
+                UI.Button("移除组件",inputHost.RemoveAdmin,false,true),border:true));
         stack.Children.Add(Card(admin));
         stack.Children.Add(Card(Row("受阻时切回屏间","仅在碰边时确实无法移动、且没有按住键鼠时切回。",
             Toggle("受阻时切回屏间",app.Input?.RecoveryEnabled??true,v=>{if(app.Input?.SetRecovery(v)!=true)app.Notice("无法保存指针恢复设置");RefreshState();},app.Input!=null),"\uE7C9","#138F81")));

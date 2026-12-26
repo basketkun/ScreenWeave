@@ -81,7 +81,8 @@ try {
 
     $setupArgs=@('/nologo','/platform:x64','/codepage:65001','/target:winexe','/optimize+','/win32icon:Windows\app.ico',
         '/reference:System.IO.Compression.dll,System.IO.Compression.FileSystem.dll,System.Windows.Forms.dll,System.Drawing.dll,Microsoft.CSharp.dll',
-        'Windows\Installer\Setup.cs','Windows\ShellLinks.cs')
+        "/resource:$root\Windows\obj\Release\net10.0-windows\win-x64\ScreenWeave.InputHost.exe,ScreenWeave.InputHost.exe",
+        'Windows\Installer\Setup.cs','Windows\ShellLinks.cs','Windows\InputPackage.cs')
     & $csc /define:REMOVE_ONLY "/out:$work\Remove.exe" @setupArgs
     if($LASTEXITCODE){throw 'Uninstaller build failed'}
     & $csc /out:ScreenWeave-Setup.exe /resource:ScreenWeave-Windows-x64.zip,bundle.zip "/resource:$work\Remove.exe,remove.exe" @setupArgs

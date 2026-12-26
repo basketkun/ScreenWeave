@@ -7,14 +7,14 @@ Turn the computers, Mac and Android tablet on your desk into one seamless worksp
 Input, clipboard and file transfers travel directly over the local network with end-to-end encryption. **No account. No cloud. No root. Free and open source under Apache-2.0.**
 
 <p align="center">
-  <a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.7"><img alt="Release: v0.3.5-preview.7" src="https://img.shields.io/badge/release-v0.3.5--preview.7-2ea44f"></a>
+  <a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.8"><img alt="Release: v0.3.5-preview.8" src="https://img.shields.io/badge/release-v0.3.5--preview.8-2ea44f"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <img alt="Platforms: Windows, macOS, Android" src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Android-informational">
   <img alt="Core: Rust" src="https://img.shields.io/badge/core-Rust-dea584">
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.7">⬇ Download 0.3.5 preview 7</a></b> ·
+  <b><a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.8">⬇ Download 0.3.5 preview 8</a></b> ·
   <a href="README_zh.md">中文</a> ·
   <a href="#why-screenweave">Why ScreenWeave?</a> ·
   <a href="#features">Features</a> ·
@@ -27,7 +27,7 @@ Input, clipboard and file transfers travel directly over the local network with 
 
 ![ScreenWeave screen layout: two Windows displays on either side of a Mac, with an Android tablet above](docs/previews/desktop.png)
 
-> **0.3.5 preview 7.** Keep macOS pointer acceleration when driving another device. This Mac update improves fast returns, diagonal drags and long sweeps. Windows and Android users already on preview 6 can keep their current installation.
+> **0.3.5 preview 8.** Windows can now remember your approval to control administrator windows. Choose **持续允许** on the Windows home screen, then confirm the input component locally. It reconnects when you reopen the same build. You can disable or remove it under Keyboard and Mouse. Mac and Android users on preview 7 can keep their current installations.
 
 ## Why ScreenWeave?
 
@@ -60,7 +60,7 @@ Input, clipboard and file transfers travel directly over the local network with 
 | Windows | Windows x64 | Use the installer or extract the entire portable ZIP. Choose automatic startup in the installer or under Keyboard and Mouse. No separate .NET installation is needed. No Authenticode signature. |
 | macOS | macOS 14 or later, Apple Silicon | Source build in this preview. Accessibility permission to receive input; Input Monitoring when the Mac provides the keyboard and mouse. |
 | Android | Android 9 or later, ARM64 | Enable the ScreenWeave accessibility service. Text entry works in compatible focused editors. Restricted fields and some custom views may block it. |
-| Android TV | Android 7 or later, ARMv7 or ARM64 | [One TV APK](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.7/ScreenWeave-Android-TV.apk) for both architectures. Set it up with the remote, then type the TV code on your computer. |
+| Android TV | Android 7 or later, ARMv7 or ARM64 | [One TV APK](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.8/ScreenWeave-Android-TV.apk) for both architectures. Set it up with the remote, then type the TV code on your computer. |
 
 ## Quick start
 

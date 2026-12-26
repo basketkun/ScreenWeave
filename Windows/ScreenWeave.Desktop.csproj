@@ -12,15 +12,21 @@
     <ApplicationIcon>app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Version>0.3.5</Version>
-    <FileVersion>0.3.5.28</FileVersion>
+    <FileVersion>0.3.5.29</FileVersion>
     <PublishReadyToRun>false</PublishReadyToRun>
     <DebugType Condition="'$(Configuration)'=='Release'">none</DebugType>
     <DebugSymbols Condition="'$(Configuration)'=='Release'">false</DebugSymbols>
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="$(IntermediateOutputPath)ScreenWeave.InputHost.exe" LogicalName="ScreenWeave.InputHost.exe" WithCulture="false" />
     <Compile Remove="Installer/**/*.cs" />
     <Content Include="screenweave.dll" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <Resource Include="app.ico" />
   </ItemGroup>
+  <Target Name="BuildInputComponent" BeforeTargets="PrepareForBuild">
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <MSBuild Projects="Installer\InputHost.proj" Targets="Build"
+             Properties="HostBinary=$(MSBuildProjectDirectory)\$(IntermediateOutputPath)ScreenWeave.InputHost.exe" />
+  </Target>
 </Project>

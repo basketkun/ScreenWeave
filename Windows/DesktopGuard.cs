@@ -1,6 +1,5 @@
 using System;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Windows.Threading;
 
 namespace ScreenWeave;
@@ -12,19 +11,6 @@ sealed partial class Input {
     delegate void DesktopEvent(IntPtr hook,uint kind,IntPtr window,int obj,int child,uint thread,uint time);
     [DllImport("user32")] static extern IntPtr SetWinEventHook(uint min,uint max,IntPtr module,DesktopEvent callback,uint pid,uint thread,uint flags);
     [DllImport("user32")] static extern bool UnhookWinEvent(IntPtr hook);
-    [DllImport("user32")] static extern IntPtr OpenInputDesktop(uint flags,bool inherit,uint access);
-    [DllImport("user32")] static extern bool CloseDesktop(IntPtr desktop);
-    [DllImport("user32",CharSet=CharSet.Unicode)] static extern bool GetUserObjectInformationW(IntPtr handle,int index,StringBuilder name,int length,out int needed);
-    static bool OnUserDesktop(){
-        var desktop=OpenInputDesktop(0,false,1); // DESKTOP_READOBJECTS
-        if(desktop==IntPtr.Zero)return false;
-        try{
-            var name=new StringBuilder(64);
-            return GetUserObjectInformationW(desktop,2,name,name.Capacity*2,out _)
-                &&string.Equals(name.ToString(),"Default",StringComparison.OrdinalIgnoreCase);
-        }finally{CloseDesktop(desktop);}
-    }
-
     DesktopEvent? desktopEvent;
     IntPtr desktopHook;
     DispatcherTimer? retryDesktop;
@@ -49,7 +35,7 @@ sealed partial class Input {
         accepted=false;
         ReleaseAll();
         engine.Send(new{op="receiver_ready",enabled=ready,reason="desktop"});
-        if(ready)retryDesktop?.Stop();
+        if(ready){retryDesktop?.Stop();OnUI(RestoreAdmin);}
         else retryDesktop?.Start();
         return ready;
     }

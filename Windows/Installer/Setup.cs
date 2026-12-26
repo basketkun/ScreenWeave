@@ -136,6 +136,18 @@ class Setup {
     static void Remove(){
         if(Running())throw new InvalidOperationException("请先在托盘退出屏间。");
         if(MessageBox.Show("卸载当前用户的屏间？已接收文件和配对设置会保留。",Name,MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
+        using(var who=System.Security.Principal.WindowsIdentity.GetCurrent()){
+            var folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"ScreenWeave.Input."+who.User.Value);
+            var approval=Path.Combine(folder,"desktop.v1");
+            if(File.Exists(approval)&&new FileInfo(approval).Length<=65536){
+                var lines=File.ReadAllLines(approval);
+                if(lines.Length==6&&lines[0]=="ScreenWeave.Input.v1"&&lines[1]==who.User.Value
+                    &&String.Equals(lines[2],Path.Combine(PayloadDir,Exe),StringComparison.OrdinalIgnoreCase)){
+                    if(MessageBox.Show("这份屏间已启用持续允许。卸载将移除键鼠组件，请在 Windows 上确认。",Name,MessageBoxButtons.OKCancel,MessageBoxIcon.Information)!=DialogResult.OK)return;
+                    InputPackage.Confirm(true);
+                }
+            }
+        }
         try{ShellLinks.Sync(ShellLinks.SendFolder(),Path.Combine(PayloadDir,Exe),new Dictionary<string,string>(),false);}catch{}
         ShellLinks.Login(ShellLinks.LoginPath(),Path.Combine(PayloadDir,Exe),false,"");
         // Delete only files that this installer shipped.

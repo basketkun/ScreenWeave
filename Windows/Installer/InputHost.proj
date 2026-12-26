@@ -1,0 +1,19 @@
+<Project DefaultTargets="Build">
+  <!-- Compile against the inbox CLR. The protected component never extracts
+       native files to the user's temporary directory and needs no SDK at run time. -->
+  <PropertyGroup>
+    <Fx>$(WINDIR)\Microsoft.NET\Framework64\v4.0.30319</Fx>
+    <Sources>$(MSBuildThisFileDirectory)..</Sources>
+  </PropertyGroup>
+  <ItemGroup>
+    <Inbox Include="$(Fx)\mscorlib.dll;$(Fx)\System.dll;$(Fx)\System.Core.dll;$(Fx)\Microsoft.CSharp.dll" />
+    <HostSources Include="InputHost.cs;$(Sources)\AdminReceiver.cs;$(Sources)\InputRegistration.cs;$(Sources)\Keys.cs;$(Sources)\MixedWindowsTest.cs" />
+  </ItemGroup>
+  <Target Name="Build">
+    <Error Condition="'$(HostBinary)'==''" Text="Input host output required" />
+    <Csc UseSharedCompilation="true" Sources="@(HostSources)" References="@(Inbox)" NoStandardLib="true" NoConfig="true"
+         LangVersion="12" Platform="x64" Optimize="true" Deterministic="true" TreatWarningsAsErrors="true"
+         TargetType="winexe" DefineConstants="SW_INPUT_HOST" Win32Icon="$(Sources)\app.ico"
+         Win32Manifest="$(Sources)\app.manifest" OutputAssembly="$(HostBinary)" />
+  </Target>
+</Project>
