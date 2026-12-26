@@ -2,6 +2,7 @@
 from hashlib import sha256
 import json
 from pathlib import Path
+import plistlib
 import posixpath
 import re
 from shutil import copyfile
@@ -90,12 +91,40 @@ def check_docs(archive):
     assert not missing, sorted(missing)
 
 
+def check_finder_versions(work):
+    # Exercise the shipping metadata step without an Apple signing identity.
+    template = plistlib.loads((work/'macOS/FinderExtension/Info.plist').read_bytes())
+    assert not {'CFBundleShortVersionString', 'CFBundleVersion'}.intersection(template)
+    for group in ['', 'ABCDEFGHIJ.screenweave']:
+        with TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            host, finder = stage/'Test.app', stage/'Finder.appex'
+            for bundle in [host, finder]:
+                (bundle/'Contents').mkdir(parents=True)
+            info = plistlib.loads((work/'macOS/Info.plist').read_bytes())
+            info.update(CFBundleVersion='114', CFBundleShortVersionString='1.2.3')
+            (host/'Contents/Info.plist').write_bytes(plistlib.dumps(info))
+            run([sys.executable, work/'scripts/finder-info.py', host, finder, stage, group], check=True)
+            ext = plistlib.loads((finder/'Contents/Info.plist').read_bytes())
+            assert ext['CFBundleVersion'] == '114' and ext['CFBundleShortVersionString'] == '1.2.3'
+            assert ext['NSExtension'] == template['NSExtension']
+            assert ext['CFBundleIdentifier'] != info['CFBundleIdentifier']
+            for bundle, role in [(host, 'host'), (finder, 'finder')]:
+                meta = plistlib.loads((bundle/'Contents/Info.plist').read_bytes())
+                rights = plistlib.loads((stage/(role+'.entitlements')).read_bytes())
+                assert rights.get('com.apple.security.app-sandbox', False) == (role == 'finder')
+                assert rights.get('com.apple.security.application-groups', []) == ([group] if group else [])
+                assert meta.get('ScreenWeaveFinderGroup', '') == group
+    print('PASS Finder extension follows the host build and preserves signing groups')
+
+
 with TemporaryDirectory() as folder:
     work = Path(folder)
     files = (ROOT/MANIFEST).read_text().splitlines()
     for name in files:
         (work/name).parent.mkdir(parents=True, exist_ok=True)
         copyfile(ROOT/name, work/name)
+    check_finder_versions(work)
     out = work/'dist'
     out.mkdir()
     windows()

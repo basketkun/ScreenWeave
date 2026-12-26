@@ -19,27 +19,7 @@ ext="$app/Contents/PlugIns/ScreenWeaveFinder.appex"
 # advertisement beside QA binaries, including when previewing old builds.
 if [[ "$identity" == - ]]; then ext="$stage/ScreenWeaveFinder.appex"; fi
 mkdir -p "$ext/Contents/MacOS"
-cp macOS/FinderExtension/Info.plist "$ext/Contents/Info.plist"
-python3 - "$app" "$ext" "$stage" "$group" <<'PY'
-import plistlib,sys
-from pathlib import Path
-app,ext,stage=map(Path,sys.argv[1:4])
-group=sys.argv[4]
-version=None
-for bundle,name in [(app,'host'),(ext,'finder')]:
-    path=bundle/'Contents/Info.plist'
-    info=plistlib.loads(path.read_bytes())
-    current=(info['CFBundleVersion'],info['CFBundleShortVersionString'])
-    if version and version!=current:raise SystemExit("Finder extension version mismatch")
-    version=current
-    entitlements={}
-    if name=='finder':entitlements['com.apple.security.app-sandbox']=True
-    if group:
-        info['ScreenWeaveFinderGroup']=group
-        entitlements['com.apple.security.application-groups']=[group]
-        path.write_bytes(plistlib.dumps(info))
-    (stage/(name+'.entitlements')).write_bytes(plistlib.dumps(entitlements))
-PY
+python3 scripts/finder-info.py "$app" "$ext" "$stage" "$group"
 bin="$ext/Contents/MacOS/ScreenWeaveFinder"
 swiftc -file-prefix-map "$PWD=screenweave" -debug-prefix-map "$HOME=/build/user" \
   -swift-version 5 -target arm64-apple-macosx14.0 -O -whole-module-optimization \

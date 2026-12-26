@@ -1,0 +1,123 @@
+import CoreGraphics
+
+// Quartz may queue a move across a warp or include the warp itself in a
+// later movement. The timestamp and displacement are independent signals.
+struct PointerWarp {
+  private let stamp: UInt64
+  private var offset: CGVector?
+  private var queuedOffset: CGVector?
+
+  init(from old: CGPoint?, queued: CGPoint? = nil, to point: CGPoint, stamp: UInt64) {
+    self.stamp = stamp
+    func distance(_ p: CGPoint) -> CGVector { CGVector(dx:point.x - p.x, dy:point.y - p.y) }
+    offset = old.map(distance)
+    if queued != old { queuedOffset = queued.map(distance) }
+  }
+
+  func expired(_ now: UInt64) -> Bool { now &- stamp > 120_000_000 }
+  func predates(_ time: UInt64, now: UInt64) -> Bool {
+    // Processing time can be much later than sampling time. Keep this
+    // stronger signal independent of the short coordinate sanity check.
+    time != 0 && time < stamp && stamp - time < 500_000_000 && now &- stamp < 500_000_000
+  }
+
+  // Subtract a warp only if the remainder matches the coordinate movement.
+  // A normal first flick, including one clipped to an edge, passes through.
+  mutating func compensate(_ delta: CGVector, at p: CGPoint, from last: CGPoint) -> CGVector {
+    guard delta != .zero, offset != nil || queuedOffset != nil else { return delta }
+    let ax = p.x - last.x, ay = p.y - last.y
+    // The terminating event may still be in the session tap when the
+    // WindowServer reports a different position. Compare both real origins
+    // with the same observed move, never subtract two offsets.
+    var best = delta
+    func distance(_ v: CGVector) -> CGFloat { abs(v.dx - ax) + abs(v.dy - ay) }
+    if let offset { best = adjusted(delta, offset, ax, ay) }
+    if let queuedOffset {
+      let other = adjusted(delta, queuedOffset, ax, ay)
+      if distance(other) < distance(best) { best = other }
+    }
+    if best != delta || abs(ax) > 1 || abs(ay) > 1 {
+      offset = nil
+      queuedOffset = nil
+    }
+    return best
+  }
+
+  private func adjusted(_ delta: CGVector, _ jump: CGVector, _ ax: CGFloat, _ ay: CGFloat) -> CGVector {
+    guard max(abs(jump.dx),abs(jump.dy)) >= 4 else { return delta }
+    let x = delta.dx - jump.dx, y = delta.dy - jump.dy
+    // A diagonal warp can cancel a physical move on one axis. Prefer a
+    // coherent *pair* when the event includes both components of the warp.
+    func agrees(_ d: CGFloat, _ change: CGFloat) -> Bool {
+      abs(d - change) <= 1 || (d * change > 0 && abs(d) <= 3 + 4 * abs(change))
+    }
+    let size = abs(delta.dx) + abs(delta.dy)
+    if abs(x) + abs(y) < size && agrees(x,ax) && agrees(y,ay)
+         && (!agrees(delta.dx,ax) || !agrees(delta.dy,ay)) {
+      return CGVector(dx:x,dy:y)
+    }
+    // Some reports carry only one component. An old absolute position can
+    // mimic the inverse warp, so never enlarge the reported movement.
+    func component(_ d: CGFloat, _ corrected: CGFloat, _ change: CGFloat) -> CGFloat {
+      guard abs(corrected) < abs(d), agrees(corrected,change),
+            abs(corrected - change) < abs(d - change) else { return d }
+      return corrected
+    }
+    return CGVector(dx:component(delta.dx,x,ax), dy:component(delta.dy,y,ay))
+  }
+}
+
+// Use the system's accelerated point movement on either side of a seam.
+// A pinned or clipped cursor still reports relative motion. A stale absolute
+// coordinate must not override that motion or become a new desktop origin.
+struct PointerStep {
+  let dx, dy: CGFloat
+  let position: CGPoint
+  let consistent: Bool
+
+  init(from last: CGPoint, to p: CGPoint, reported d: CGVector, captured: Bool, afterWarp: Bool, displays: [CGRect]) {
+    let ax = p.x - last.x, ay = p.y - last.y
+    let verify = captured || afterWarp
+    func needsBounds(_ a: CGFloat, _ r: CGFloat) -> Bool {
+      abs(r) > abs(a) || (verify && abs(a) > 3 + 4 * abs(r))
+    }
+    let bounds = (needsBounds(ax,d.dx) || needsBounds(ay,d.dy))
+      ? displays.first { $0.contains(last) && $0.contains(p) } : nil
+    func axis(_ a: CGFloat, _ r: CGFloat, _ at: CGFloat, _ low: CGFloat?, _ high: CGFloat?) -> (CGFloat, Bool) {
+      if a == 0 { return (r, false) }
+      // Acceleration has no fixed gain. A longer, same-direction move
+      // within the display is meaningful. Reject implausible jumps to the
+      // screen edge or across a large part of it after a recenter.
+      if abs(a) >= 5000 { return (r, true) }
+      if verify && abs(a) > 1 {
+        if a * r <= 0 { return (r, true) }
+        if abs(a) > 3 + 4 * abs(r) {
+          guard let low, let high, at > low, at < high - 1,
+                abs(a) < (high - low) / 2 - 10 else { return (r, true) }
+        }
+      }
+      if let low, at <= low && r < a && a < 0 { return (r, false) }
+      if let high, at >= high - 1 && r > a && a > 0 { return (r, false) }
+      return (a, false)
+    }
+    let x = axis(ax, d.dx, p.x, bounds?.minX, bounds?.maxX)
+    let y = axis(ay, d.dy, p.y, bounds?.minY, bounds?.maxY)
+    // Both coordinates come from one sample. During capture an inconsistent
+    // axis invalidates that position as a whole, including its other axis.
+    consistent = !x.1 && !y.1
+    if captured && !consistent {
+      dx = d.dx
+      dy = d.dy
+      position = p
+      return
+    }
+    dx = x.0
+    dy = y.0
+    let adjusted = CGPoint(x:x.1 ? last.x + dx : p.x, y:y.1 ? last.y + dy : p.y)
+    if (x.1 || y.1), let screen = displays.first(where: { $0.contains(last) }),
+       !displays.contains(where: { $0.contains(adjusted) }) {
+      position = CGPoint(x:min(max(adjusted.x,screen.minX),screen.maxX - 1),
+                         y:min(max(adjusted.y,screen.minY),screen.maxY - 1))
+    } else { position = adjusted }
+  }
+}

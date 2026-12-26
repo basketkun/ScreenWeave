@@ -115,6 +115,11 @@ impl Engine {
         }
         self.state.lock().view(&cached.as_ref().unwrap().1)
     }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn mouse_captured(&self) -> bool {
+        self.hook_route.load(Ordering::Acquire) & 1 != 0
+    }
+
     pub fn wait(&self, ms: u64) -> Option<Value> {
         self.events.wait(ms)
     }

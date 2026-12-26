@@ -69,6 +69,13 @@ pub extern "C" fn sw_wait(h: u64, ms: u32) -> *mut c_char {
         .and_then(|e| e.wait(ms.into()))
         .map_or(std::ptr::null_mut(), |v| c_string(v.to_string()))
 }
+// The last captured move is consumed even if it returned home. macOS
+// must not recenter its hidden pointer again before the queued local warp.
+#[cfg(target_os = "macos")]
+#[no_mangle]
+pub extern "C" fn sw_mouse_captured(h: u64) -> i32 {
+    get(h).is_some_and(|e| e.mouse_captured()) as i32
+}
 #[no_mangle]
 pub extern "C" fn sw_input(
     h: u64,

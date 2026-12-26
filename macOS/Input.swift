@@ -99,12 +99,11 @@ final class InputBridge {
   var inputUnavailable: () -> Void = {}
   private var localBounds = [CGRect]()
   private var previous: CGPoint?
+  private var awayPoint: CGPoint?
+  private var hiddenTravel: CGRect?
+  private var pendingRebase: DispatchWorkItem?
   private var relativePending = false
-  // Quartz timestamps use uptime nanoseconds. Keep the cutoff independent
-  // of coordinate agreement: an innocuous first sample can precede an old
-  // movement from the previous screen in the event tap queue.
-  private var warpStamp: UInt64 = 0
-  private var awaitingAlignment = false
+  private var recentWarp: PointerWarp?
   private var hiddenDisplay: CGDirectDisplayID?
   private var gesturePort: MasterGesturePort?
   private var gestureGeneration = 0
@@ -194,6 +193,8 @@ final class InputBridge {
     var testAssociations = 0
     var testWarpCount = 0
     var testWarpSucceeds = true
+    var testRebases = 0
+    var testLivePosition: CGPoint?
     var testWatching: Bool { protectionTimer != nil }
     func testMode(source: Bool = false, receiver: Bool = false) {
       enabled = source
@@ -498,60 +499,54 @@ final class InputBridge {
     guard enabled else { return false }
     switch kind {
     case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-      let p = e.location
-      var dx = Double(e.getIntegerValueField(.mouseEventDeltaX))
-      var dy = Double(e.getIntegerValueField(.mouseEventDeltaY))
-      // Native events can already be queued when Rust changes ownership.
-      // A captured delta has no local origin. Never re-interpret it as a
-      // fresh crossing while the release and cursor warp are still in flight.
-      if remote || relativePending {
-        let consumed = send(5, 0, 0, dx, dy)
+      let point = e.location
+      let captured = remote || relativePending
+      // Do not let a stale captured sample provide a new absolute origin
+      // after focus returns. A relative event can only move an existing route.
+      let last = captured ? awayPoint : previous
+      let origin = last ?? (captured ? point : CGEvent(source: nil)?.location ?? point)
+      var delta = CGVector(dx: e.getDoubleValueField(.mouseEventDeltaX),
+                           dy: e.getDoubleValueField(.mouseEventDeltaY))
+      if var warp = recentWarp {
+        let now = DispatchTime.now().uptimeNanoseconds
+        let expired = warp.expired(now)
+        if warp.predates(e.timestamp,now:now) {
+          // A sample already queued at entry has no usable absolute origin.
+          // On return it belongs entirely to the old screen.
+          return captured ? send(5, 0, 0, delta.dx, delta.dy) : true
+        }
+        // After a pause, correct only an exact, stationary warp echo.
+        let corrected = warp.compensate(delta, at:point, from:origin)
+        recentWarp = expired ? nil : warp
+        if corrected != delta && (!expired || (point == origin && corrected == .zero)) {
+          delta = corrected
+          if delta == .zero && point == origin { return true }
+          if !captured {
+            e.setDoubleValueField(.mouseEventDeltaX, value: delta.dx)
+            e.setDoubleValueField(.mouseEventDeltaY, value: delta.dy)
+          }
+        }
+      }
+      let motion = PointerStep(from: origin, to: point, reported: delta,
+                               captured: captured, afterWarp: recentWarp != nil, displays: localBounds)
+      if captured {
+        awayPoint = point
+        let consumed = send(5, 0, 0, motion.dx, motion.dy)
         if !consumed { relativePending = false }
+        else if let space = hiddenTravel, motion.consistent, point != origin, !space.contains(point) {
+          scheduleHiddenRebase()
+        }
         return consumed
       }
-      let now = DispatchTime.now().uptimeNanoseconds
-      if warpStamp != 0 {
-        if now &- warpStamp > 120_000_000 {
-          warpStamp = 0
-          awaitingAlignment = false
-        } else if e.timestamp != 0 && e.timestamp < warpStamp && warpStamp - e.timestamp < 500_000_000 {
-          // This move happened before the warp. Neither feed it back to the
-          // router nor let it move the visible cursor back to the old edge.
-          return true
-        }
+      let consume = send(0, origin.x, origin.y, motion.dx, motion.dy)
+      if consume {
+        relativePending = true
+        awayPoint = point
+        recentWarp = nil
+      } else {
+        previous = motion.position
+        if point != motion.position { e.location = motion.position }
       }
-      let before = previous ?? CGEvent(source: nil)?.location ?? p
-      let ax = p.x - before.x, ay = p.y - before.y
-      // Ignore the old absolute position that Quartz can report just after a
-      // warp. Preserve genuine outward pressure even on a clipped last pixel.
-      // Old samples can be just a few pixels away at a shared edge.
-      // In that case a magnitude test alone mistakes the old edge for a
-      // new push. Compare each axis with its physical delta until synced.
-      func disagrees(_ absolute: Double, _ physical: Double) -> Bool {
-        if abs(absolute) <= 1 { return false }
-        return absolute * physical <= 0 || abs(absolute) > 3 + 4 * abs(physical)
-      }
-      let stale = awaitingAlignment && (disagrees(ax, dx) || disagrees(ay, dy))
-      if !stale {
-        if dx != 0 || dy != 0 { awaitingAlignment = false }
-        // Quartz can clip the absolute position to the final pixel even
-        // when this very sample already went beyond it. Keep only that
-        // outward excess. Elsewhere prefer the accelerated desktop motion.
-        let bounds = (abs(dx) > abs(ax) || abs(dy) > abs(ay))
-          ? localBounds.first { $0.contains(before) && $0.contains(p) } : nil
-        func step(_ absolute: Double, _ physical: Double, _ at: CGFloat,
-                  _ low: CGFloat?, _ high: CGFloat?) -> Double {
-          guard absolute != 0, abs(absolute) < 5000 else { return physical }
-          if let low, at <= low && physical < absolute && absolute < 0 { return physical }
-          if let high, at >= high - 1 && physical > absolute && absolute > 0 { return physical }
-          return absolute
-        }
-        dx = step(ax, dx, p.x, bounds?.minX, bounds?.maxX)
-        dy = step(ay, dy, p.y, bounds?.minY, bounds?.maxY)
-      }
-      let consume = send(0, before.x, before.y, dx, dy)
-      if consume { relativePending = true }
-      else { previous = stale ? CGPoint(x: before.x + dx, y: before.y + dy) : p }
       return consume
     case .scrollWheel:
       let smooth = e.getIntegerValueField(.scrollWheelEventIsContinuous) != 0
@@ -586,11 +581,11 @@ final class InputBridge {
   }
   func capture(_ enabled: Bool) {
     if enabled && !self.enabled { return }
-    if remote != enabled { gestureOrigin = nil }
+    let changed = remote != enabled
+    if changed { gestureOrigin = nil }
     remote = enabled
     relativePending = false
-    warpStamp = 0
-    awaitingAlignment = false
+    if changed || !enabled { recentWarp = nil }
     if enabled && hiddenDisplay == nil {
       let id = CGMainDisplayID()
       #if SW_INPUT_TEST
@@ -618,7 +613,56 @@ final class InputBridge {
         }
       #endif
     }
-    if !enabled { previous = nil }
+    if !enabled {
+      previous = nil
+      awayPoint = nil
+      pendingRebase?.cancel()
+      pendingRebase = nil
+      hiddenTravel = nil
+    } else if changed, hiddenDisplay != nil, let edge = awayPoint {
+      rebaseHiddenPointer(at:edge)
+    }
+  }
+
+  // Quartz can ignore a warp performed inside a tap that drops the same
+  // event. Schedule only at the hidden margin. Merge a burst into one job
+  // and recheck ownership when it runs, without leaking motion to local apps.
+  private func scheduleHiddenRebase() {
+    guard pendingRebase == nil else { return }
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.pendingRebase = nil
+      guard self.remote, self.hiddenDisplay != nil, let point = self.awayPoint else { return }
+      self.rebaseHiddenPointer(at:point)
+    }
+    pendingRebase = work
+    DispatchQueue.main.async(execute:work)
+  }
+
+  // Keep enough room on the source for Quartz to apply system acceleration.
+  // Only warp a hidden pointer near the edge. A failed warp disables further
+  // attempts for this capture and leaves relative movement available.
+  private func rebaseHiddenPointer(at edge: CGPoint) {
+    hiddenTravel = nil
+    // The final captured move is consumed even if Rust routed it home.
+    // Read the published mouse bit only near the boundary, without a state
+    // snapshot or waiting for the queued capture-off and visible warp.
+    guard sw_mouse_captured(h) != 0,
+          let display = localBounds.first(where: { $0.contains(edge) }) else { return }
+    let space = display.insetBy(dx:min(96,display.width/8), dy:min(96,display.height/8))
+    if space.contains(edge) { hiddenTravel = space; return }
+    let centre = CGPoint(x:floor(display.midX), y:floor(display.midY))
+    #if SW_INPUT_TEST
+      guard testWarpSucceeds else { return }
+      let before = edge
+      testRebases += 1
+    #else
+      let before = CGEvent(source:nil)?.location ?? edge
+      guard CGWarpMouseCursorPosition(centre) == .success else { return }
+    #endif
+    hiddenTravel = space
+    awayPoint = centre
+    recentWarp = PointerWarp(from:before, queued:edge, to:centre, stamp:DispatchTime.now().uptimeNanoseconds)
   }
   // AppKit delivers copies after dispatch. These monitors never return nil,
   // modify a click or inspect keys. They exist only during a peer's control.
@@ -667,19 +711,23 @@ final class InputBridge {
     if v.b("warp") {
       // Position the hidden cursor first. Releasing it before the warp can
       // reveal the old edge and admit a new crossing between two callbacks.
-      let returning = remote || hiddenDisplay != nil
+      let returning = remote || relativePending || hiddenDisplay != nil
+      // Use the last observed hidden point, never the old local edge.
+      // Query the live cursor only for a warp, not on every motion.
       #if SW_INPUT_TEST
+        let oldPoint = returning ? (testLivePosition ?? awayPoint) : nil
         testWarpCount += 1
         let moved = testWarpSucceeds
       #else
+        let oldPoint = returning ? (CGEvent(source:nil)?.location ?? awayPoint) : nil
         let moved = CGWarpMouseCursorPosition(pointer) == .success
       #endif
       let stamp = DispatchTime.now().uptimeNanoseconds
+      let queued = awayPoint
       if returning { capture(false) }
       previous = moved ? pointer : nil
       relativePending = false
-      warpStamp = moved ? stamp : 0
-      awaitingAlignment = moved
+      recentWarp = moved ? PointerWarp(from:oldPoint, queued:queued, to:pointer, stamp:stamp) : nil
       lastMotion = nil
     } else if receiving {
       observeLocalClicks()

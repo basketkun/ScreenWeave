@@ -155,6 +155,7 @@ macOS/Input.swift
 macOS/Keys.swift
 macOS/LinkViews.swift
 macOS/MasterGesture.swift
+macOS/PointerMotion.swift
 macOS/SoftwareUpdates.swift
 macOS/Store.swift
 macOS/Support.swift
@@ -169,6 +170,7 @@ scripts/check-mac-update.sh
 scripts/check-public.py
 scripts/env.sh
 scripts/generate_keys.py
+scripts/finder-info.py
 scripts/icon.sh
 scripts/install-mac-local.py
 scripts/macos-archive.py

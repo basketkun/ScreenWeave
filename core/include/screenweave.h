@@ -12,6 +12,10 @@ char *sw_wait(uint64_t handle,uint32_t milliseconds);
  * kind 7: outward relative motion at a clipped local Windows edge only.
  * kind 8: verified local Windows button release (1..5), no OS input. */
 int32_t sw_input(uint64_t handle,int32_t kind,double x,double y,double dx,double dy,int32_t code,int32_t down);
+#ifdef __APPLE__
+/* Current mouse ownership, independent of keyboard focus and queued UI events. */
+int32_t sw_mouse_captured(uint64_t handle);
+#endif
 void sw_free(char *buffer);
 #ifdef __cplusplus
 }

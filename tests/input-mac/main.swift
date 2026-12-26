@@ -195,6 +195,66 @@ do {
   }
   print("PASS MX 3S gesture tap, four directions, signed motion, duplicates, other buttons and existing diversions")
 }
+do {
+  let display = CGRect(x:-1600,y:-320,width:1600,height:1000)
+  let middle = CGPoint(x:-800,y:180)
+  var shift = PointerWarp(from:CGPoint(x:-813,y:571),to:middle,stamp:1_000_000_000)
+  check(shift.predates(999_999_999,now:1_150_000_000) && !shift.predates(0,now:1_010_000_000)
+        && !shift.predates(1_000_000_000,now:1_010_000_000)
+        && !shift.predates(999_999_999,now:1_500_000_001)
+        && !shift.expired(1_001_000_000) && shift.expired(1_150_000_000),
+        "timestamp guard has a bound and accepts unknown clocks")
+  let mixed = shift.compensate(CGVector(dx:15,dy:-386),
+                               at:CGPoint(x:-793,y:198),from:middle)
+  check(mixed == CGVector(dx:2,dy:5), "warp with simultaneous accelerated physical movement")
+  var reversal = PointerWarp(from:CGPoint(x:-813,y:571),to:middle,stamp:1_000_000_000)
+  let reverse = reversal.compensate(CGVector(dx:-22,dy:101),
+                                 at:CGPoint(x:-844,y:281),from:middle)
+  check(reverse == CGVector(dx:-22,dy:101), "a real reversal is not the warp")
+  var clipped = PointerWarp(from:CGPoint(x:-800,y:200),to:CGPoint(x:-800,y:-319),stamp:100)
+  check(clipped.compensate(CGVector(dx:0,dy:-35),at:CGPoint(x:-800,y:-320),
+                           from:CGPoint(x:-800,y:-319)).dy == -35,
+        "actual movement beyond the last pixel remains intact")
+  for direction in -1...1 {
+    for vertical in -1...1 where direction != 0 || vertical != 0 {
+      for speed in [0.25,0.75,1.0,1.25,2.0,4.0,6.0,8.0] {
+        let dx = CGFloat(direction * 5), dy = CGFloat(vertical * 7)
+        let p = CGPoint(x:middle.x+dx*speed, y:middle.y+dy*speed)
+        let move = PointerStep(from:middle,to:p,reported:CGVector(dx:dx,dy:dy),
+                               captured:true,afterWarp:false,displays:[display])
+        check(move.dx == dx*speed && move.dy == dy*speed && move.position == p,
+              "all eight directions preserve the Mac movement and fractional precision")
+      }
+    }
+  }
+  print("PASS 64 fractional and accelerated vectors, simultaneous warp, clipped reverse and expiry")
+  for observed in [-1,0,1] {
+    let old = CGPoint(x:-920,y:-300)
+    var w = PointerWarp(from:old,to:middle,stamp:1)
+    let relative = CGVector(dx:-1,dy:CGFloat(observed))
+    check(w.compensate(relative,at:old,from:middle) == relative,
+          "receiving the old absolute position must not invent a large movement")
+  }
+  // A small component of an oblique warp can be cancelled or reversed by a
+  // real motion in the same event. Also test the same flick without a warp.
+  for (jx,jy) in [(-419,-25),(-120,-3),(13,-391),(3,120),(419,25)] {
+    for (x,y) in [(-16,16),(-16,1),(-16,0),(-12,8),(16,-1),(16,-16)] {
+      for gain: CGFloat in [0.25,1,4,8] {
+        let old = CGPoint(x:middle.x-CGFloat(jx),y:middle.y-CGFloat(jy))
+        let moved = CGPoint(x:middle.x+CGFloat(x)*gain,y:middle.y+CGFloat(y)*gain)
+        for echo in [false,true] {
+          var w = PointerWarp(from:old,to:middle,stamp:1)
+          let event = CGVector(dx:CGFloat(echo ? jx+x:x),dy:CGFloat(echo ? jy+y:y))
+          let d = w.compensate(event,at:moved,from:middle)
+          let m = PointerStep(from:middle,to:moved,reported:d,captured:true,afterWarp:true,displays:[display])
+          check(m.dx == CGFloat(x)*gain && m.dy == CGFloat(y)*gain,
+                "diagonal motion keeps both axes with or without an overlapping warp")
+        }
+      }
+    }
+  }
+  print("PASS stale point and 240 mixed diagonal movements with and without warp displacement")
+}
 let sender = InputBridge(source) { emergency += 1 }
 sender.testMode(source: true)
 for _ in 0..<100 {
@@ -233,6 +293,43 @@ let row: [J] = ordered.map {
   nextX += screen.i("w")
   return screen
 }
+func until(_ name: String, _ test: () -> Bool) {
+  let limit = Date(timeIntervalSinceNow: 3)
+  while Date() < limit {
+    if test() { return }
+    run(0.01)
+  }
+  check(false, name)
+}
+// The receiver may have the new layout before the source has processed
+// its acknowledgement. Wait for actual bidirectional readiness, just as
+// the app does, and keep the same bounded timeout for every layout change.
+func waitForLayout(_ name: String) {
+  let epoch = state(source).o("layout").s("epoch")
+  until(name) {
+    let target = state(destination)
+    guard target.o("layout").s("epoch") == epoch && target.b("can_receive") else { return false }
+    let current = state(source)
+    return current.b("can_capture") && current.o("layout").s("epoch") == epoch
+      && current.a("devices").contains { $0.s("id") == to && $0.b("ready") }
+  }
+}
+func expectReturn(_ y: Double, x: Double? = nil) {
+  var paired = false
+  while let raw = sw_wait(source, 0) {
+    let event = Native.decode(raw)
+    if event.s("kind") != "capture" || event.b("enabled") { continue }
+    let pair = Store.returnEvents(event) { Native.decode(sw_wait(source, 2)) }
+    check(pair.1 == nil && pair.0.b("warp") && pair.0.n("y") == y
+          && (x == nil || pair.0.n("x") == x),
+          "return matches the final accelerated point")
+    sender.move(pair.0)
+    paired = true
+    break
+  }
+  check(paired && !state(source).b("remote"), "outgoing capture ends exactly once")
+  check(!deliver("release").isEmpty, "ordered leave before next entry")
+}
 // Two Windows displays above the Mac and Android. Preserve a partial
 // overlap on the first bottom edge, just as with displays of unequal width.
 do {
@@ -244,10 +341,7 @@ do {
   }
   let set = Native.send(source, ["op":"layout","screens":above,"source":from,"mouse":true,"keys":true])
   check(set.b("ok"), "Windows above Mac")
-  let epoch = state(source).o("layout").s("epoch")
-  let limit = Date(timeIntervalSinceNow: 3)
-  while Date() < limit && state(destination).o("layout").s("epoch") != epoch { run(0.01) }
-  check(state(destination).o("layout").s("epoch") == epoch, "vertical layout applied")
+  waitForLayout("vertical layout and keyboard/mouse ready")
   while let event = sw_wait(source, 0) { sw_free(event) }
   while let event = sw_wait(destination, 0) { sw_free(event) }
   check(sw_input(source, 0, 600, 0, 0, -70, 0, 0) != 0 && !deliver("motion").isEmpty,
@@ -268,6 +362,7 @@ do {
     break
   }
   check(returned && sender.testHideCount == sender.testShowCount, "return reveals exactly one cursor")
+  check(!deliver("release").isEmpty, "initial return reaches receiver")
   _ = sampleMotion(600, 0, 0, -1)
   usleep(7_000)
   check(sampleMotion(600, 0, 0, -28, stamp:old) && !state(source).b("remote"), "no 7 ms re-entry")
@@ -280,19 +375,228 @@ do {
         && state(source).b("remote"), "unconnected part of the bottom edge stays on Windows")
   check(sampleMotion(600, 0, 126, 0) && sampleMotion(600, 0, 0, 1)
         && !state(source).b("remote"), "slide to shared segment and return with one pixel")
+  check(!deliver("release").isEmpty, "slide return reaches receiver")
   sender.release()
   receiver.release()
   print("PASS clipped top reverse, unconnected segment, single-pixel return on the shared edge")
   print("PASS vertical seam, single bottom push, delayed reversal at 7 ms, immediate local input")
+
+  // Real captured events can carry an accelerated coordinate, while their
+  // reported integer delta is smaller. Use the same motion as on the Mac.
+  func enterAtTop(hiddenWarp: Bool = true) {
+    while let e = sw_wait(source, 0) { sw_free(e) }
+    while let e = sw_wait(destination, 0) { sw_free(e) }
+    sender.move(["warp":true,"x":600,"y":32])
+    check(sampleMotion(600,0,0,-102,stamp:DispatchTime.now().uptimeNanoseconds),
+          "enter after a genuine, accelerated outward push")
+    let before = sender.testRebases
+    sender.testWarpSucceeds = hiddenWarp
+    sender.capture(true)
+    sender.capture(true)
+    check(sender.testRebases == before + (sender.testWarpSucceeds ? 1 : 0),
+          "capture rebases the hidden pointer at most once")
+    let entry = deliver("motion")
+    check(entry.n("x") == 825 && entry.n("y") == 890,
+          "top-edge landing is unchanged \(entry.n("x")), \(entry.n("y"))")
+  }
+  enterAtTop()
+  // At the end of a long sweep the hidden cursor can be far inside the Mac.
+  // Quartz reports the programmatic jump as part of a *new* delta even
+  // though the actual pointer hasn't moved away from the landing.
+  check(sampleMotion(600,403,0,78) && !state(source).b("remote"), "return from first sweep")
+  expectReturn(8)
+  usleep(7_000)
+  let settled = DispatchTime.now().uptimeNanoseconds
+  _ = sampleMotion(600,8,0,-395,stamp:settled)
+  check(!state(source).b("remote"), "post-warp delta bounced straight back to Windows")
+  check(!sampleMotion(600,23,0,15,stamp:DispatchTime.now().uptimeNanoseconds),
+        "first physical input follows warp compensation")
+  check(sampleMotion(600,0,0,-44,stamp:DispatchTime.now().uptimeNanoseconds) && state(source).b("remote"),
+        "immediate genuine reversal remains responsive")
+  sender.capture(true)
+  check(!deliver("motion").isEmpty, "new deliberate Windows entry delivered")
+  check(sampleMotion(600,312,0,22) && !state(source).b("remote"), "return from deliberate entry")
+  expectReturn(1)
+  print("PASS post-warp displacement, fresh timestamp, immediate intentional reversal")
+
+  enterAtTop()
+  // Establish a coherent origin in the interior. The first event before a
+  // native hide, an old origin, or a stationary absolute pointer must all
+  // fall back to deltas, never jump across the receiver.
+  check(sampleMotion(720,480,0,-1), "captured pointer baseline")
+  let baseline = deliver("motion")
+  check(baseline.n("x") == 825 && baseline.n("y") == 889, "no remote absolute jump")
+  check(sampleMotion(722,480,2,0), "slow system movement")
+  let slow = deliver("motion")
+  check(slow.n("x") == 827, "small movement remains precise")
+  check(sampleMotion(762,480,10,0), "fast system movement")
+  let fast = deliver("motion")
+  check(fast.n("x") == 867 && fast.n("y") == 889,
+        "captured movement lost macOS acceleration")
+  check(sampleMotion(762,480,3,0), "stationary hidden pointer still makes progress")
+  check(deliver("motion").n("x") == 870, "clipped fallback does not freeze")
+  check(sampleMotion(762,555,0,25) && !state(source).b("remote"),
+        "one accelerated return reaches the Mac without repeated pushing")
+  expectReturn(4)
+  sender.release()
+  receiver.release()
+  print("PASS source acceleration, precise slow movement, pinned fallback and one-push return")
+
+  // The outward axis starts at the Mac's physical edge. Rebase the hidden
+  // cursor once, so the very first fast outward event can keep its full
+  // system distance without relying on coordinates beyond the display.
+  enterAtTop()
+  check(sampleMotion(720,440,0,-10,stamp:DispatchTime.now().uptimeNanoseconds),
+        "accelerated movement directly off the entry seam")
+  let first = deliver("motion")
+  check(first.n("x") == 825 && first.n("y") == 850, "first outward sample lost acceleration")
+  check(sampleMotion(720,556,0,30) && !state(source).b("remote"), "continuous fast reverse")
+  expectReturn(6)
+  // The system may first send one aligned move, then a hidden coordinate.
+  // It has a new timestamp and an inward relative delta, not a new push.
+  check(!sampleMotion(600,9,0,3,stamp:DispatchTime.now().uptimeNanoseconds), "normal local step")
+  let staleMove = CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,
+                          mouseCursorPosition:CGPoint(x:600,y:0),mouseButton:.left)!
+  staleMove.timestamp = DispatchTime.now().uptimeNanoseconds
+  staleMove.setIntegerValueField(.mouseEventDeltaY,value:1)
+  check(!sender.intercept(.mouseMoved,staleMove) && !state(source).b("remote")
+        && staleMove.location == CGPoint(x:600,y:10), "stale location cannot pull the visible cursor to the top")
+  sender.release()
+  receiver.release()
+  print("PASS accelerated first outward move and already-aligned stale coordinate")
+
+  // A position correction sent by the OS can arrive after a quiet pause.
+  // A long pause cannot turn the correction into a physical push.
+  enterAtTop()
+  check(sampleMotion(720,480,120,480,stamp:DispatchTime.now().uptimeNanoseconds)
+        && state(source).b("remote"), "hidden rebase cannot jump onto a new screen")
+  let queuedAt = DispatchTime.now().uptimeNanoseconds
+  check(sampleMotion(720,555,0,20) && !state(source).b("remote"), "continuous return after hidden rebase")
+  expectReturn(5)
+  run(0.15)
+  check(sampleMotion(600,0,0,-48,stamp:queuedAt) && !state(source).b("remote"),
+        "an old timestamp remains old when the main queue is delayed")
+  _ = sampleMotion(600,5,-120,-550,stamp:DispatchTime.now().uptimeNanoseconds)
+  check(!state(source).b("remote"), "first movement after pause must not replay a warp")
+  check(!sampleMotion(600,35,0,30,stamp:DispatchTime.now().uptimeNanoseconds),
+        "movement after a delayed echo remains usable")
+  sender.release()
+  receiver.release()
+  print("PASS hidden rebase, delayed first correction and movement after pause")
+
+  // The live WindowServer point and the final queued event can disagree.
+  // Reproduce both origins, with no timing loop or system event posting.
+  for liveOrigin in [true,false] {
+    enterAtTop()
+    sender.testLivePosition = CGPoint(x:720,y:480)
+    check(sampleMotion(600,403,0,78) && !state(source).b("remote"), "return while event queue is behind")
+    expectReturn(8)
+    sender.testLivePosition = nil
+    _ = sampleMotion(600,8,liveOrigin ? -120 : 0,liveOrigin ? -472 : -395,
+                     stamp:DispatchTime.now().uptimeNanoseconds)
+    check(!state(source).b("remote"), "warp must match either known origin, never bounce")
+    check(!sampleMotion(600,26,0,18), "inward after queued origin")
+    sender.release()
+    receiver.release()
+  }
+  print("PASS live and queued cursor origins after a Windows return")
+
+  enterAtTop()
+  clear()
+  func dragReport(_ type: CGEventType, _ y: CGFloat, _ dy: Int64) -> Bool {
+    let e = CGEvent(mouseEventSource:nil,mouseType:type,
+                    mouseCursorPosition:CGPoint(x:720,y:y),mouseButton:.left)!
+    e.setIntegerValueField(.mouseEventDeltaY,value:dy)
+    e.timestamp = DispatchTime.now().uptimeNanoseconds
+    return sender.intercept(type,e)
+  }
+  check(dragReport(.leftMouseDown,480,0) && deliver("input").b("down"), "capture starts a drag")
+  check(dragReport(.leftMouseDragged,520,5) && deliver("motion").n("y") == 930,
+        "accelerated drag stays precise")
+  check(dragReport(.leftMouseDragged,568,6) && state(source).b("remote"), "button holds the seam")
+  check(dragReport(.leftMouseUp,568,0) && deliver("input").s("action") == "button"
+        && types().filter { $0 == .leftMouseDown }.count == 1
+        && types().filter { $0 == .leftMouseUp }.count == 1
+        && types().contains(.leftMouseDragged), "one paired drag with no duplicate button transition")
+  check(sampleMotion(720,603,0,8) && !state(source).b("remote"), "release and push once")
+  expectReturn(5)
+  sender.release()
+  receiver.release()
+  print("PASS fast drag cannot change device until the button is released")
+
+  // One long sweep can exceed the distance from the middle of the Mac to
+  // its edge. Replenish that travel before clipping, and ignore the reset.
+  enterAtTop()
+  let firstRebase = sender.testRebases
+  check(sampleMotion(720,70,0,-103) && deliver("motion").n("y") == 480,
+        "long sweep towards hidden screen edge")
+  check(sender.testRebases == firstRebase, "no cursor warp inside a suppressed event callback")
+  until("keep system motion beyond half a display") { sender.testRebases == firstRebase + 1 }
+  // The same report includes both the 410-point warp and a -10 relative
+  // move. The physical pointer has travelled 80 points after acceleration.
+  check(sampleMotion(720,400,0,400) && deliver("motion").n("y") == 400,
+        "continued fast sweep after replenishing travel")
+  check(sampleMotion(720,800,0,100) && deliver("motion").n("y") == 800,
+        "fast reversal across the middle")
+  check(sampleMotion(720,930,0,33) && deliver("motion").n("y") == 930, "approach hidden edge")
+  until("rebase only near the hidden edge") { sender.testRebases == firstRebase + 2 }
+  check(sampleMotion(720,520,0,10) && !state(source).b("remote"), "fast return after long sweep")
+  expectReturn(10)
+  sender.release()
+  receiver.release()
+  print("PASS accelerated long sweeps in both directions, no rebase inside central travel")
+
+  // The terminal movement can reach the source's hidden margin and the
+  // remote bottom edge at once. There must be only one warp on that path.
+  enterAtTop()
+  let beforeReturn = sender.testRebases
+  check(sw_mouse_captured(0) == 0 && sw_mouse_captured(source) == 1, "only a live route owns the mouse")
+  check(sampleMotion(720,930,0,450) && !state(source).b("remote"), "sweep directly home")
+  check(sw_mouse_captured(source) == 0, "routing ends before native capture-off is delivered")
+  // Give any enqueued hidden-cursor operation a chance to run first.
+  var drained = false
+  DispatchQueue.main.async { drained = true }
+  until("main queue drained before capture off") { drained }
+  expectReturn(380)
+  _ = sampleMotion(600,380,-120,-550,stamp:DispatchTime.now().uptimeNanoseconds)
+  check(!state(source).b("remote"), "combined hidden recenter and return displacement bounced")
+  check(sender.testRebases == beforeReturn, "do not recenter when ownership is already local")
+  sender.release()
+  receiver.release()
+  print("PASS direct full-height return performs only the local warp")
+
+  enterAtTop()
+  let deferred = sender.testRebases
+  check(sampleMotion(720,70,0,-103) && deliver("motion").n("y") == 480, "first edge event")
+  check(sampleMotion(720,65,0,-5) && deliver("motion").n("y") == 475, "second edge event")
+  check(sampleMotion(720,560,0,124) && !state(source).b("remote"), "reverse before queued recenter")
+  expectReturn(10)
+  drained = false
+  DispatchQueue.main.async { drained = true }
+  until("main queue drained after capture off") { drained }
+  check(sender.testRebases == deferred && sender.testHideCount == sender.testShowCount,
+        "a pending hidden warp cannot touch the local cursor after release")
+  sender.release()
+  receiver.release()
+  print("PASS deferred hidden cursor movement cancels on a fast return")
+
+  enterAtTop(hiddenWarp:false)
+  check(sampleMotion(600,0,0,-12) && deliver("motion").n("y") == 878,
+        "failed hidden warp preserves relative movement")
+  check(sampleMotion(600,88,0,22) && !state(source).b("remote"),
+        "failed hidden warp preserves absolute movement as soon as possible")
+  sender.testWarpSucceeds = true
+  expectReturn(6)
+  sender.release()
+  receiver.release()
+  check(sender.testHideCount == sender.testShowCount, "failed warp always restores visibility")
+  print("PASS failed hidden rebase, uninterrupted movement and balanced cursor release")
 }
 let layout = Native.send(
   source,
   ["op": "layout", "screens": row, "source": from, "mouse": true, "keys": true])
 check(layout.b("ok"), "fixture layout")
-let epoch = state(source).o("layout").s("epoch")
-let limit = Date(timeIntervalSinceNow: 3)
-while Date() < limit && state(destination).o("layout").s("epoch") != epoch { run(0.01) }
-check(state(destination).b("can_receive") && state(source).b("can_capture"), "fixture ready")
+waitForLayout("horizontal layout and keyboard/mouse ready")
 while let e = sw_wait(destination, 0) { sw_free(e) }
 func deliver(_ wanted: String, _ seconds: Double = 2) -> J {
   let limit = Date(timeIntervalSinceNow: seconds)
@@ -365,6 +669,28 @@ check(!sampleMotion(1423,425,-16,0,stamp:DispatchTime.now().uptimeNanoseconds)
       && !state(source).b("remote"), "first inward movement stays local")
 check(!sampleMotion(1424,425,1,0,stamp:0), "unstamped device remains usable")
 print("PASS delayed pre-warp reverse at a shared edge and immediate inward movement")
+do {
+  while let e = sw_wait(source,0) { sw_free(e) }
+  while let e = sw_wait(destination,0) { sw_free(e) }
+  sender.move(["warp":true,"x":1420,"y":420])
+  check(sampleMotion(1439,420,84,0) && deliver("motion").n("x") == 64,
+        "horizontal crossing from a clipped edge")
+  sender.capture(true)
+  check(sampleMotion(760,454,10,-4), "accelerated diagonal across a side edge")
+  let diagonal = deliver("motion")
+  check(diagonal.n("x") == 104 && diagonal.n("y") == 394, "both coordinates are scaled")
+  check(sampleMotion(644,454,-29,0) && !state(source).b("remote"), "one horizontal return")
+  expectReturn(394,x:1428)
+  _ = sampleMotion(1428,394,784,-60)
+  check(!state(source).b("remote"), "horizontal warp cannot cross the edge again")
+  let p = CGPoint(x:1380,y:394)
+  let inward = CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:p,mouseButton:.left)!
+  inward.setIntegerValueField(.mouseEventDeltaX,value:-6)
+  check(!sender.intercept(.mouseMoved,inward) && inward.location == p, "local acceleration survives return")
+  sender.release()
+  receiver.release()
+  print("PASS horizontal seam, diagonal travel, warp displacement and fast local return")
+}
 // A queued event close to the old edge is more subtle than a jump across
 // the desktop. Its absolute coordinate disagrees with physical travel.
 sender.move(["warp":true,"x":1427,"y":425])
@@ -436,14 +762,6 @@ print("PASS loopback delivery with 50 clicks across secure transitions, no pause
 
 // Switch roles. Feed the real app's Store the same messages as an actual
 // Windows source. Only the final IOKit call and desktop input are stubbed.
-func until(_ name: String, _ test: () -> Bool) {
-  let limit = Date(timeIntervalSinceNow: 3)
-  while Date() < limit {
-    if test() { return }
-    run(0.01)
-  }
-  check(false, name)
-}
 let flip = Native.send(source, ["op": "layout", "source": to])
 check(flip.b("ok"), "Windows source selected")
 until("roles converge") { state(destination).b("can_capture") && state(source).b("can_receive") }

@@ -125,10 +125,10 @@ python3 scripts/package.py --mac-source-only
 
 两个 APK 使用同一个包名和签名。默认 Gradle 任务构建 Android 9+ ARM64 普通版。`-PscreenweaveTV=true` 构建 Android 7+ ARMv7/ARM64 电视版。两者会写入同一输出路径，每次构建后应立即复制并改名。Windows 打包脚本会依次构建、保存、检查签名、16 KiB 对齐、最低 SDK 和电视启动入口。跨平台打包还检查 ELF 架构。
 
-新版本要递增 Android 的 versionCode、Windows 的 FileVersion 末位、Mac 主应用和访达扩展的 CFBundleVersion。确认平台包和源码包均已生成，在发布机上用独立的更新签名密钥生成清单。该密钥应只允许当前用户读取，保存在源码目录之外。示例使用与客户端内置公钥匹配的密钥路径。
+发布时只递增有改动的平台构建号。Android 使用 versionCode，Windows 使用 FileVersion 末位，Mac 使用主应用的 CFBundleVersion。访达扩展在构建时继承主应用的版本号和构建号。确认平台包和源码包均已生成，在发布机上用独立的更新签名密钥生成清单。该密钥应只允许当前用户读取，保存在源码目录之外。示例使用与客户端内置公钥匹配的密钥路径。
 
 ```sh
-python3 scripts/sign-preview.py v0.3.5-preview.6 '改善跨屏响应、Windows 点击拖动、滚轮与 Command 快捷键。' --key "$SCREENWEAVE_UPDATE_KEY"
+python3 scripts/sign-preview.py v0.3.5-preview.7 'Mac 穿屏后沿用系统指针加速度，减少快速回到 Mac 时的误切换。Windows 和安卓沿用上一版。' --key "$SCREENWEAVE_UPDATE_KEY"
 ```
 
 将生成的 `updates/preview.json` 提交到主分支。它包含源码包的哈希，故不放进该源码压缩包。预览附件包括两份 Windows 包、两份安卓包、`ScreenWeave-Source.zip` 和只覆盖这五项的 `SHA256SUMS.txt`。确认发布附件和签名清单一致，任何文件重建后都要重新校验和签名。密钥、用户配置、设备身份与本地构建目录均不得上传。
@@ -140,11 +140,17 @@ python3 scripts/sign-preview.py v0.3.5-preview.6 '改善跨屏响应、Windows �
 系统可能因权限变化、用户撤权或管理策略要求再次确认。参见 [Apple TN3127](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)。
 
 
+### Mac 跨屏移动
+
+Mac 端的系统位移和边缘回位处理参考 [Input Leap 的指针移动实现](https://github.com/input-leap/input-leap/blob/master/src/lib/platform/OSXScreen.mm#L1032-L1090) 和 [SDL 的系统加速度与回位处理](https://github.com/libsdl-org/SDL/blob/main/src/video/cocoa/SDL_cocoamouse.m#L894-L926)。捕获时优先使用位置差，位置受限或不一致时才使用相对位移。接近隐藏指针的边界时，等待当前事件处理完成，再确认来源端仍在控制远端。普通移动不会查询完整设备状态或重复回位。通过 `bash scripts/test-input-mac.sh` 检查快速返回与拖动。
+
 ### 本机固定安装
 
 个人 Mac 可把专用代码签名证书的 40 位指纹单独写入 `~/Library/Application Support/ScreenWeave/Signing/identity.sha1`。只写证书指纹，私钥留在登录钥匙串。运行 `bash scripts/build-mac.sh --local` 后，同签名原位更新使用 `python3 scripts/install-mac-local.py --activate`。首次安装可在没有运行实例时省略 `--activate`。本机构建只写入 `.build/local-signed`，不会生成对外发布包。
 
 空闲更新先用 LaunchServices 在独立候选进程中运行 `--permissions-status --update-preflight`。它检查输入权限，并以禁止交互的方式只读现有配对身份。只返回是否可用及失败状态码。无权限、钥匙串需要确认、旧包缺少预检结果或超时都会保留原会话。启动时再做一次无交互读取，失败时等候新进程退出后还原旧包。普通的 `--permissions-status` 不访问钥匙串。登录钥匙串兼容分支只在这次读取期间关闭进程的交互，退出读取时恢复。参见 [Apple 的 Mac 钥匙串说明](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains) 和 [LAContext](https://developer.apple.com/documentation/localauthentication/lacontext/interactionnotallowed)。
+
+手动原位更新时，可使用 `python3 scripts/install-mac-local.py --activate --confirm-identity`。如果输入权限已具备，且系统要求确认原配对身份，安装器会请求一次 macOS 钥匙串确认。取消或两个新进程中任意一个仍无法静默读取时，保留原安装。此选项不会创建配对身份，也不启用自动确认。
 
 安装器核对原证书、应用标识和双向签名要求，留存旧包后再更新 `~/Applications/屏间.app`。只有首次从临时签名迁移才使用 `--migrate-adhoc`。签名身份变更后，系统可能要求重新确认辅助功能或钥匙串。仅作为来源捕获输入时才请求输入监控。不要把证书、钥匙串、设备配置或本机签名包放进公共仓库。
 

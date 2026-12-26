@@ -55,19 +55,33 @@ def check_idle():
         raise ValueError('当前版本仍在共享，已保留原安装')
 
 
-def check_access(app):
+def candidate_report(app, *args, timeout=12):
     with tempfile.TemporaryDirectory() as tmp:
         report = Path(tmp) / 'access'
-        report.touch()
-        subprocess.run(['/usr/bin/open', '-n', '-g', '-W', '--stdout', report, app,
-                        '--args', '--permissions-status', '--update-preflight'], check=True, timeout=12)
-        status = report.read_text().split()
-        if 'ready=true' not in status:
-            raise ValueError('新版本的系统权限尚未生效，已保留当前共享')
-        # Older candidates know --permissions-status but cannot prove that
-        # the login Keychain will let the replacement start unattended.
-        if 'identity_ready=true' not in status:
-            raise ValueError('新版尚不能在后台读取原配对身份，已保留当前共享')
+        report.touch(mode=0o600)
+        subprocess.run(['/usr/bin/open', '-n', '-g', '-W', '--stdout', report, app, '--args', *args],
+                       check=True, timeout=timeout)
+        return report.read_text().split()
+
+
+def check_access(app, *, confirm_identity=False):
+    status = candidate_report(app, '--permissions-status', '--update-preflight')
+    if 'ready=true' not in status:
+        raise ValueError('新版本的系统权限尚未生效，已保留当前共享')
+    if 'identity_ready=true' in status:
+        return
+    # Only an explicit foreground upgrade may ask once. A missing or invalid
+    # identity, an old app, or a noninteractive update must never prompt.
+    denied = 'identity_status=-25293' in status or 'identity_status=-25308' in status
+    if not (confirm_identity and denied and 'identity_ready=false' in status):
+        raise ValueError('新版尚不能在后台读取原配对身份，已保留当前共享')
+    print('请在 macOS 窗口核对「屏间」读取原配对身份。要让新版重启后仍能连接，可选「始终允许」。取消将保留当前版本。', flush=True)
+    if 'identity_confirmed=true' not in candidate_report(app, '--confirm-existing-identity', timeout=180):
+        raise ValueError('未确认读取旧配对，已保留当前共享')
+    # An allow-once decision can expire when this candidate exits. Check two
+    # new, silent processes before asking the old application to quit.
+    check_access(app)
+    check_access(app)
 
 
 def forget_temporary_service(staged):
@@ -87,12 +101,11 @@ def forget_temporary_service(staged):
             pass  # The staging directory is also removed by TemporaryDirectory.
 
 
-def prepare_update(staged):
+def prepare_update(staged, *, confirm_identity=False):
     try:
-        check_access(staged)
+        check_access(staged, confirm_identity=confirm_identity)
     finally:
         forget_temporary_service(staged)
-    return retire_running()
 
 
 def retire_running():
@@ -141,7 +154,9 @@ def launch_updated():
         raise ValueError('尚未收到新版准备就绪的确认')
 
 
-def install(candidate, migrate=False, activate=False):
+def install(candidate, migrate=False, activate=False, *, confirm_identity=False):
+    if confirm_identity and not activate:
+        raise ValueError('仅同签名原位升级可请求确认读取原配对身份')
     os.umask(0o077)
     pin = identity()
     build = verify(candidate)
@@ -172,6 +187,9 @@ def install(candidate, migrate=False, activate=False):
                 run('bash', SCRIPTS / 'check-mac-update.sh', staged, TARGET)
                 if int(build) < int(old_build):
                     raise ValueError('不允许意外降级')
+            if activate:
+                # Do not leave a duplicate backup on a denied preflight.
+                prepare_update(staged, confirm_identity=confirm_identity)
             stamp = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S-%f')
             backup = backups / ('ScreenWeave-' + stamp + '.zip')
             run('/usr/bin/ditto', '-c', '-k', '--keepParent', TARGET, backup)
@@ -184,7 +202,9 @@ def install(candidate, migrate=False, activate=False):
             run('/usr/bin/ditto', '-x', '-k', backup, restored)
             if verify(restored / TARGET.name) != old_build:
                 raise ValueError('无法恢复原版本')
-        restart = prepare_update(staged) if activate else False
+        elif activate:
+            raise ValueError('原安装位置已变化，已取消更新')
+        restart = retire_running() if activate else False
         try:
             check_idle()
             if TARGET.exists():
@@ -214,6 +234,10 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--migrate-adhoc', action='store_true', help='仅首次从临时签名版迁移')
     parser.add_argument('--activate', action='store_true', help='同签名版本在空闲时自动接手并核验启动')
+    parser.add_argument('--confirm-identity', action='store_true', help='手动升级时，必要时由 macOS 请求一次原配对身份确认')
     parser.add_argument('app', type=Path, nargs='?', default=SCRIPTS.parent / '.build/local-signed/屏间.app')
     args = parser.parse_args()
-    install(args.app, args.migrate_adhoc, args.activate)
+    try:
+        install(args.app, args.migrate_adhoc, args.activate, confirm_identity=args.confirm_identity)
+    except ValueError as error:
+        parser.exit(1, str(error) + '\n')
