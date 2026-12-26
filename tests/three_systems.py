@@ -10,7 +10,7 @@ import json, os, re, socket, subprocess, sys, time
 def address(p):
     return p['addr'].rsplit(':',1)[1]
 
-def frozen_edge(win, tablet, marker):
+def frozen_edge(origin, tablet, marker):
     """Opt-in test. Resume the QA emulator explicitly, never claim DNS-SD
     itself revived the suspended virtual machine or a particular vendor OS."""
     import pty, select
@@ -36,22 +36,22 @@ def frozen_edge(win, tablet, marker):
             def disconnected(v):
                 return any(d['id']==tablet and d['reconnecting'] and not d['online']
                            and not d['can_wake'] for d in v['devices'])
-            v = wait(win,disconnected,'frozen tablet lost its heartbeat',seconds=10)
+            v = wait(origin,disconnected,'frozen tablet lost its heartbeat',seconds=10)
             before = v['connection_stats']['rejoined_wakes']
-            assert not v['remote'] and not ask(win,'test_input',args=[0,639,220,12,0,0,0])
+            assert not v['remote'] and not ask(origin,'test_input',args=[0,639,220,12,0,0,0])
             until = time.monotonic()+3.5
             data = b''
             while time.monotonic()<until and b'sw-'+marker.encode()+b'-' not in data:
                 if select.select([master],[],[],.1)[0]:
                     data += os.read(master,8192)
             assert any(b'Add' in line and b'sw-'+marker.encode()+b'-' in line for line in data.splitlines())
-            assert not ask(win,'state')['remote']
+            assert not ask(origin,'state')['remote']
         finally:
             if avd('name')==ident:
                 avd('start')
-        wait(win,lambda v:v['connection_stats']['rejoined_wakes']==before+1 and not v['remote'],
+        wait(origin,lambda v:v['connection_stats']['rejoined_wakes']==before+1 and not v['remote'],
              'fresh authorized wake after emulator resumed')
-        print('PASS Windows edge announced over mDNS, matching rejoin without capture',flush=True)
+        print('PASS desktop edge announced over mDNS, matching rejoin without capture',flush=True)
     finally:
         browser.terminate()
         browser.wait(timeout=4)
@@ -86,7 +86,7 @@ def run():
         print('Isolated topology: w and m are two macOS test peers, a is the Android emulator.',flush=True)
     else:
         subprocess.run(['scp','-q','tests/peer.py',os.path.join(target,'x86_64-pc-windows-gnullvm/release/screenweave.dll'),HOST+':'+REMOTE+'/'],check=True)
-    peers={'m':spawn(native)}
+    peers={'m':spawn(native + (['--test-discovery'] if recovery else []))}
     if local:os.environ['SW_PEER_NAME']='测试桌面 B'
     discovery=' --test-discovery' if recovery else ''
     peers['w']=spawn(native if local else ['ssh','-o','BatchMode=yes',HOST,'python -u '+REMOTE+'/peer.py '+REMOTE+'/screenweave.dll'+discovery])
@@ -166,16 +166,15 @@ def run():
                         for p in [win,mac]:
                             wait(p,lambda v:tablet_is_dark(v,True) and v['active'] and len(v['layout']['screens'])==3,'retained dark tablet')
                         wait(origin,lambda v:any(d['id']==ids['a'] and d['can_wake'] for d in v['devices']),'edge wake advertised')
-                        if not local and source=='w':
-                            v=wait(win,lambda v:bool(marker(v)),'system discovery registered on Android')
-                            assert re.fullmatch('[0-9a-f]{16}',marker(v)) and marker(v)!=previous
-                            previous=marker(v)
-                            print('PASS current Windows source received a fresh sleep marker',flush=True)
-                        assert not marker(ask(mac,'state'))
+                        v=wait(origin,lambda v:bool(marker(v)),'system discovery registered on Android')
+                        assert re.fullmatch('[0-9a-f]{16}',marker(v)) and marker(v)!=previous
+                        previous=marker(v)
+                        assert not marker(ask(peers['m' if source=='w' else 'w'],'state'))
+                        print('PASS only the current source received a fresh sleep marker',source,flush=True)
                         time.sleep(2.2)
                         assert 'mWakefulness=Awake' not in shell('dumpsys power')
-                        if recovery and cycle==2:
-                            frozen_edge(win,ids['a'],previous)
+                        if recovery and cycle in (1,2):
+                            frozen_edge(origin,ids['a'],previous)
                         else:
                             assert not ask(origin,'test_input',args=[0,639,220,12,0,0,0])
                         deadline=time.monotonic()+5

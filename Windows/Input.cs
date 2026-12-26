@@ -88,6 +88,8 @@ sealed partial class Input : IDisposable {
         loop.Run(()=>{
             if(closing)return;
             string kind=e.S("kind");
+            if(!desktopReady)return;
+            if((kind=="native_enter"||kind=="native_poll")&&!CheckDesktop())return;
             if(Environment.TickCount64-queued>450 && (kind=="input"||kind=="motion"&&!e.B("warp"))){
                 accepted=false;ReleaseAll();
                 engine.Send(new{op="receiver_ready",enabled=false,reason="stale"});
@@ -96,15 +98,15 @@ sealed partial class Input : IDisposable {
             }
             switch(kind){
                 case "native_enter":
-                    accepted=receiving&&!captured&&!e.B("login")&&receiveEpoch.Length>0&&receiveEpoch==e.S("epoch")
-                        &&engine.Send(new{op="native_confirm",token=e["token"]?.GetValue<ulong>()}).B("ok");
+                    Enter(e,queued);
                     break;
                 case "native_poll":
                     if(accepted&&receiving&&!captured)
                         engine.Send(new{op="native_alive",token=e["token"]?.GetValue<ulong>()});
                     break;
                 case "motion":
-                    if((accepted&&receiving)||e.B("warp"))MoveCursor(e.D("x"),e.D("y"));
+                    if(e.B("warp"))MoveCursor(e.D("x"),e.D("y"));
+                    else if(accepted&&receiving)ReceiveMotion(e.D("x"),e.D("y"));
                     break;
                 case "input":if(accepted)ApplyInput(e);break;
                 case "capture":SetCapture(e.B("enabled")&&mouseSharing);break;
@@ -297,28 +299,40 @@ sealed partial class Input : IDisposable {
             }
             captured=true;
         }else{
-            captured=false;ClearWheel();MoveCursor(anchor.X,anchor.Y);
+            captured=false;ClearWheel();if(desktopReady)MoveCursor(anchor.X,anchor.Y);
         }
         checkEdge=false;
         OnUI(()=>{Profiles.Focus(begin);CaptureChanged?.Invoke(begin);});
     }
     void Inject(NativeInput input){
-        if(SendInput(1,new[]{input},Marshal.SizeOf<NativeInput>())!=1){
-            if(receiving||captured){receiving=false;engine.Input(4);Notice("当前窗口拒绝输入，共享已暂停");}
-        }
+        if(!desktopReady||SendInput(1,new[]{input},Marshal.SizeOf<NativeInput>())==1)return;
+        if(accepted&&receiving){
+            // A denied key, click or wheel must not pause the whole desk.
+            if(CheckDesktop())RejectPointer(routeToken,IntPtr.Zero,false,default,Environment.TickCount64);
+        }else if(captured)engine.Input(4);
     }
     void MoveCursor(double x,double y){
-        int ox=GetSystemMetrics(76),oy=GetSystemMetrics(77),cw=GetSystemMetrics(78),ch=GetSystemMetrics(79);
-        if(cw<2||ch<2)return;
-        int norm(double value,int origin,int size)=>(int)Math.Clamp(Math.Round((value-origin+0.5)*65536/size),0,65535);
-        Inject(new(){type=0,mouse=new(){x=norm(x,ox,cw),y=norm(y,oy,ch),flags=0x8000|0x4000|1,extra=new UIntPtr(Signature)}});
+        if(!SendPosition(x,y)&&captured)engine.Input(4);
     }
-    void RawKey(int vk,bool down){
+    static bool SendPosition(double x,double y){
+        int ox=GetSystemMetrics(76),oy=GetSystemMetrics(77),cw=GetSystemMetrics(78),ch=GetSystemMetrics(79);
+        if(cw<2||ch<2)return false;
+        int norm(double value,int origin,int size)=>(int)Math.Clamp(Math.Round((value-origin+0.5)*65536/size),0,65535);
+        var move=new NativeInput{type=0,mouse=new(){x=norm(x,ox,cw),y=norm(y,oy,ch),flags=0x8000|0x4000|1,extra=new UIntPtr(Signature)}};
+        return SendInput(1,new[]{move},Marshal.SizeOf<NativeInput>())==1;
+    }
+    static NativeInput KeyPacket(int vk,bool down){
         int key=vk==0x10d?13:vk;bool ext=vk==0x10d||vk is 91 or 92 or 93 or 111 or 144 or 163 or 165 or 44 or 45 or 46 || (vk>=33&&vk<=40);
         ushort scan=(ushort)MapVirtualKeyW((uint)key,0);
         uint flags=(down?0u:2u)|(ext?1u:0u);
         if(scan!=0&&key<166){flags|=8;key=0;}
-        Inject(new(){type=1,key=new(){vk=(ushort)key,scan=scan,flags=flags,extra=new UIntPtr(Signature)}});
+        return new(){type=1,key=new(){vk=(ushort)key,scan=scan,flags=flags,extra=new UIntPtr(Signature)}};
+    }
+    void RawKey(int vk,bool down)=>Inject(KeyPacket(vk,down));
+    void PhysicalInput(ActionKind kind,int code,int value,NativeInput packet){
+        var sent=ForwardAdmin(kind,code,value);
+        if(sent==null)Inject(packet);
+        else if(!sent.Value&&accepted)RejectPointer(routeToken,IntPtr.Zero,false,default,Environment.TickCount64);
     }
     void Key(int code,bool down,bool adapt) {
         if(!KeyMap.ToVk.TryGetValue(code,out var vk))return;
@@ -330,18 +344,22 @@ sealed partial class Input : IDisposable {
             if(translated.Remove(code,out int old))vk=old;
         }
         if(down&&vk==86&&(translated.ContainsValue(162)||translated.ContainsValue(163))&&board.PasteInExplorer())return;
-        RawKey(vk,down);
+        PhysicalInput(ActionKind.Key,vk,down?1:0,KeyPacket(vk,down));
     }
     void Button(int code,bool down){
         if(down ? !buttons.Add(code) : !buttons.Remove(code))return;
+        PhysicalInput(ActionKind.Button,code,down?1:0,ButtonPacket(code,down));
+    }
+    static NativeInput ButtonPacket(int code,bool down){
         uint f=code switch{1=>down?2u:4u,2=>down?8u:16u,3=>down?32u:64u,_=>down?128u:256u};
-        Inject(new(){type=0,mouse=new(){flags=f,data=(uint)Math.Max(0,code-3),extra=new UIntPtr(Signature)}});
+        return new(){type=0,mouse=new(){flags=f,data=(uint)Math.Max(0,code-3),extra=new UIntPtr(Signature)}};
     }
     void Scroll(double d,ref double frac,uint flag){
         frac+=Math.Clamp(d,-100,100)*120;int n=(int)frac;frac-=n;
         if(n==0)return;
-        Inject(new(){type=0,mouse=new(){flags=flag,data=unchecked((uint)n),extra=new UIntPtr(Signature)}});
+        PhysicalInput(flag==0x1000?ActionKind.Horizontal:ActionKind.Vertical,n,0,WheelPacket(n,flag));
     }
+    static NativeInput WheelPacket(int n,uint flag)=>new(){type=0,mouse=new(){flags=flag,data=unchecked((uint)n),extra=new UIntPtr(Signature)}};
     void ApplyInput(JsonObject e){
         if(!receiving)return;
         switch(e.S("action")){
@@ -351,9 +369,12 @@ sealed partial class Input : IDisposable {
         }
     }
     void ReleaseAll(){
+        // Drop the route now. Send only outstanding releases when the user
+        // desktop returns. A secure desktop never receives a synthetic event.
+        if(!desktopReady){EndPairedPointer();SetCapture(false);return;}
         foreach(var c in buttons.ToArray())Button(c,false);
         foreach(var c in keys.ToArray())Key(c,false,false);
-        buttons.Clear();keys.Clear();translated.Clear();SetCapture(false);
+        buttons.Clear();keys.Clear();translated.Clear();EndPairedPointer();SetCapture(false);
     }
     void StopHooks(){
         accepted=false;
@@ -366,7 +387,8 @@ sealed partial class Input : IDisposable {
         if(closing)return;closing=true;
         monitor.Stop();
         Profiles.Dispose();
-        loop.Run(StopHooks);
+        loop.Run(()=>{StopWatchingDesktop();StopHooks();});
+        EndAdmin();
         loop.Dispose();
     }
 }

@@ -1,5 +1,11 @@
 # 安全与隐私
 
+## Windows 管理员窗口
+
+在本机明确选择「本次允许」后，屏间通过 Windows 的系统确认启动独立键鼠进程。它仅接受同一用户、同一登录会话和同一个程序实例建立的本机连接。它不启动网络服务，不处理 Agent、剪贴板或文件，不安装系统服务。关闭选项、结束授权或退出屏间会断开连接。
+
+授权期间，长期配对并被选作键鼠来源的电脑可以操作同一 Windows 账户下以管理员身份运行的普通桌面应用，包括执行可能影响系统的操作。请仅在信任来源电脑时开启会话，使用后结束授权。请在 Windows 本机处理系统确认框、密码和锁屏。不要关闭 UAC 或安全桌面。详见 [Microsoft 的 UAC 说明](https://learn.microsoft.com/zh-cn/windows/security/application-security/application-control/user-account-control/how-it-works)。
+
 ## 软件更新
 
 - 软件更新独立于局域网共享。预览版 3 起，打开窗口时默认每天最多检查一次。可在软件更新里关闭，关闭后只在手动检查或下载时联网。

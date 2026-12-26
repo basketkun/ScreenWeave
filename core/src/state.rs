@@ -13,6 +13,11 @@ use std::{
 };
 
 pub const LEASE: Duration = Duration::from_millis(2650);
+
+fn supports_tablet_reconnect(platform: &str) -> bool {
+    matches!(platform, "Windows" | "macOS")
+}
+
 /// Preserve the slot during sleep. Only an opted-in source keeps a public
 /// discovery marker, and it is valid for the original layout only.
 #[derive(Default)]
@@ -43,6 +48,7 @@ pub struct State {
     pub(crate) file_inbox: bool,
     pub(crate) native_ack: bool,
     pub(crate) native_token: u64,
+    pub(crate) pointer_blocked_until: Option<Instant>,
     pub halted: bool,
     pub suspended: bool,
     pub screen_off: bool,
@@ -143,6 +149,7 @@ impl State {
             file_inbox: cfg.file_inbox,
             native_ack: false,
             native_token: 0,
+            pointer_blocked_until: None,
             halted: false,
             suspended: false,
             screen_off: false,
@@ -271,6 +278,28 @@ impl State {
                 .is_some_and(|d| d.os == "Windows")
             && !self.guest(origin)
     }
+    // Android's NSD subscription and the per-peer Info message must agree.
+    // The selected source must survive loss of its link while asleep. Only
+    // an acknowledged, live source can start a new subscription.
+    fn tablet_wake_source(&self, id: &str) -> bool {
+        let layout = &self.saved.layout;
+        self.os == "Android"
+            && self.receiver_ready
+            && self.saved.prefs.control
+            && !self.local_stop()
+            && layout.mouse
+            && !layout.paused
+            && layout.origin() == id
+            && self
+                .saved
+                .trusted
+                .get(id)
+                .is_some_and(|d| supports_tablet_reconnect(&d.os))
+            && !self
+                .links
+                .get(id)
+                .is_some_and(|p| p.temporary || p.bluetooth)
+    }
     pub fn can_wake(&self, id: &str) -> bool {
         self.source()
             && !self.guest(id)
@@ -322,12 +351,16 @@ impl State {
             file_folders: self.file_inbox,
             mouse_actions: true,
             wake_hint: String::new(),
+            pointer_blocked: self.pointer_blocked_until.is_some(),
             wake_display: self.wake_display
                 && self.screen_off
                 && self.saved.prefs.control
                 && self.receiver_ready
                 && !self.local_stop(),
-            control: p.control && self.receiver_ready && !self.screen_off,
+            control: p.control
+                && self.receiver_ready
+                && !self.screen_off
+                && self.pointer_blocked_until.is_none(),
             halted: self.local_stop(),
             clipboard: p.clipboard && !self.screen_off,
             manual_text: p.manual_text,
@@ -345,14 +378,7 @@ impl State {
             // This peer learns only its own grant. Every Info path, including
             // transient receiver state changes, goes through this function.
             info.agent_granted = Some(!link.temporary && self.saved.agent_allowed.contains(id));
-            if info.wake_display
-                && self.os == "Android"
-                && !link.temporary
-                && link.dev.os == "Windows"
-                && self.saved.layout.origin() == id
-                && self.saved.layout.mouse
-                && !self.saved.layout.paused
-            {
+            if info.wake_display && self.tablet_wake_source(id) {
                 info.wake_hint.clone_from(&self.wake_hint);
             }
         }
@@ -443,6 +469,7 @@ impl State {
             peers.push(
                 json!({"id":id,"name":d.name,"os":d.os,"addr":if bluetooth || d.addr.port()==0 {"蓝牙".into()} else {d.addr.to_string()},"online":online,"detail":detail,"bluetooth":bluetooth,"reconnecting":!online && self.recovering.contains_key(id),
                 "info":p.and_then(|p|p.info.as_ref()),"ready":self.authorized(id,&l.epoch),"can_wake":self.can_wake(id),
+                "wake_source":self.tablet_wake_source(id),
                 "file_folders":inbox.is_ok() && self.folder_peer(id),
                 "file_send":file_send,"file_direct_note":legacy.err().unwrap_or_default(),
                 "file_paste_note":self.file_route(id,"files").err().unwrap_or_default(),
@@ -836,7 +863,7 @@ impl State {
             if self.saved.trusted.contains_key(id) && !self.closed {
                 if let Some(i) = p.info.as_ref() {
                     let reserve = if i.screen_off && !i.halted {
-                        let hint = if self.os == "Windows"
+                        let hint = if supports_tablet_reconnect(&self.os)
                             && p.dev.os == "Android"
                             && !p.bluetooth
                             && i.wake_display
@@ -1049,6 +1076,7 @@ impl State {
                 ensure!(valid_id(&info.lead), "主设备标识错误");
                 let offline = info.halted || info.lead != self.saved.layout.lead;
                 let revoked = !info.control && link.info.as_ref().is_some_and(|i| i.control);
+                let pointer_blocked = revoked && info.pointer_blocked && link.dev.os == "Windows";
                 let changed = link.info.as_ref() != Some(&info);
                 link.info = Some(info);
                 self.sleeping_peers.remove(id);
@@ -1070,7 +1098,12 @@ impl State {
                             && (self.router.remote(self) && self.router.focus_id(self) == id
                                 || self.router.last_key_target == id))
                     {
-                        self.release_input()
+                        self.release_input();
+                        if pointer_blocked {
+                            self.notify(
+                                "Windows 未能移动指针，已收回控制。切回普通窗口后可再次碰边",
+                            );
+                        }
                     }
                     if offline {
                         self.transfers.forget(id);
@@ -1213,6 +1246,12 @@ impl State {
             self.events.changed()
         }
         self.expire_guests(now);
+        if self.pointer_blocked_until.is_some_and(|until| now >= until) {
+            self.pointer_blocked_until = None;
+            // Re-evaluate the live settings. A pause, lock or permission
+            // change during recovery must take precedence over the retry.
+            self.broadcast(Message::Info(self.info()));
+        }
         let mut stale = Vec::new();
         for (id, p) in &self.links {
             if (p.active && p.alive.elapsed() > LEASE)

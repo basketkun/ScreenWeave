@@ -437,9 +437,58 @@ impl Engine {
                 let token = v["token"].as_u64().context("缺少接管序号")?;
                 return Ok(json!({"ok":s.native_alive(token)}));
             }
+            "native_probe" => {
+                let token = v["token"].as_u64().context("缺少接管序号")?;
+                return Ok(json!({"ok":s.probe_native(token)}));
+            }
+            "native_reject" => {
+                let token = v["token"].as_u64().context("缺少接管序号")?;
+                let rejected = s.reject_native(token);
+                return Ok(json!({"ok":rejected.is_some(),"edge":rejected.unwrap_or(false)}));
+            }
+            "admin_input_status" => {
+                ensure!(s.os == "Windows", "仅供 Windows 接收端使用");
+                // Observational only. This command never grants privileges.
+                let health = &mut s.input_health;
+                match v["result"].as_str() {
+                    Some("started") => health.admin_sessions += 1,
+                    Some("closed") => health.admin_ended += 1,
+                    Some("canceled") => health.admin_canceled += 1,
+                    Some("start_failed") => health.admin_start_failed += 1,
+                    Some("connect_failed") => health.admin_connect_failed += 1,
+                    Some("verify_failed") => health.admin_verify_failed += 1,
+                    _ => bail!("未知的授权状态"),
+                }
+                return Ok(json!({"ok":true}));
+            }
+            "pointer_recovery" => {
+                ensure!(s.os == "Windows", "仅供 Windows 接收端使用");
+                let health = &mut s.input_health;
+                // Only fixed status codes cross the local diagnostics port.
+                // No application, window, cursor or key data is retained.
+                match v["result"].as_str() {
+                    Some("attempt") => health.recovery_attempts += 1,
+                    Some("fallback") => health.recovery_fallbacks += 1,
+                    Some("confirmed") => health.recovery_confirmed += 1,
+                    Some("not_edge") => health.recovery_not_edge += 1,
+                    Some("moved" | "changed") => health.recovery_moved += 1,
+                    Some("disabled" | "restricted" | "ordinary") => health.recovery_restricted += 1,
+                    Some("held" | "cooldown" | "expired" | "busy") => health.recovery_busy += 1,
+                    Some("refused") => health.recovery_refused += 1,
+                    _ => bail!("未知的恢复状态"),
+                }
+                return Ok(json!({"ok":true}));
+            }
             "native_confirm" => {
                 let token = v["token"].as_u64().context("缺少接管序号")?;
-                return Ok(json!({"ok":s.confirm_native(token)}));
+                let accepted = s.confirm_native(token);
+                if accepted
+                    && s.input_health.admin_sessions > s.input_health.admin_ended
+                    && v["admin_landing"] == true
+                {
+                    s.input_health.admin_landings += 1;
+                }
+                return Ok(json!({"ok":accepted}));
             }
             "receiver_ready" => {
                 let ready = b("enabled")?;
@@ -453,6 +502,7 @@ impl Engine {
                             Some("physical") => s.input_health.local_click_returns += 1,
                             Some("permission") => s.input_health.permission_losses += 1,
                             Some("stale") => s.input_health.stale_input_returns += 1,
+                            Some("desktop") => s.input_health.desktop_interruptions += 1,
                             _ => {}
                         }
                         s.events.discard_input();

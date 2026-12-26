@@ -504,8 +504,15 @@ final class InputBridge {
       let ax = p.x - before.x, ay = p.y - before.y
       // Ignore the old absolute position that Quartz can report just after a
       // warp. Preserve genuine outward pressure even on a clipped last pixel.
+      // Old samples can be just a few pixels away at a shared edge.
+      // In that case a magnitude test alone mistakes the old edge for a
+      // new push. Compare each axis with its physical delta until synced.
+      func disagrees(_ absolute: Double, _ physical: Double) -> Bool {
+        if abs(absolute) <= 1 { return false }
+        return absolute * physical <= 0 || abs(absolute) > 3 + 4 * abs(physical)
+      }
       let stale = warpDeadline > 0 && ProcessInfo.processInfo.systemUptime < warpDeadline
-        && (abs(ax) > 16 + 4 * abs(dx) || abs(ay) > 16 + 4 * abs(dy))
+        && (disagrees(ax, dx) || disagrees(ay, dy))
       if !stale {
         warpDeadline = 0
         if ax != 0 && abs(ax) < 5000 { dx = ax }

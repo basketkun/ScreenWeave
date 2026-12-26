@@ -1160,12 +1160,23 @@ fn closing_pairing_cancels_half_approved_request() {
 
 #[test]
 fn sleeping_tablet_edge_can_only_request_reconnect_then_a_fresh_authorized_wake() {
-    let w = Desk::new("Windows", 1);
+    check_sleeping_tablet_edge("Windows");
+}
+
+#[test]
+fn mac_source_can_reconnect_a_sleeping_android_without_taking_input() {
+    check_sleeping_tablet_edge("macOS");
+}
+
+fn check_sleeping_tablet_edge(platform: &str) {
+    let w = Desk::new(platform, 1);
     let a = Desk::new("Android", 1);
     w.pair(&a);
     w.play();
     w.live(1);
     a.live(1);
+    assert_eq!(a.view()["devices"][0]["wake_source"], true);
+    assert_eq!(w.view()["devices"][0]["wake_source"], false);
     let hint = "b60a9d07d112eff8";
     let dark =
         |marker: &str| json!({"op":"screen_off","enabled":true,"wake":true,"wake_hint":marker});
@@ -2394,6 +2405,197 @@ fn windows_clipped_bottom_edge_repeats_without_double_motion_or_rearming() {
 }
 
 #[test]
+fn windows_pointer_must_land_before_ack_and_blocked_entry_releases_only_its_route() {
+    let a = Desk::new("macOS", 1);
+    let b = Desk::new("Windows", 1);
+    a.pair(&b);
+    a.play();
+    a.live(1);
+    b.live(1);
+    b.cmd(json!({"op":"receiver_ready","enabled":true,"native_ack":true}));
+    let op =
+        |name: &str, token: &Value| b.engine.command(json!({"op":name,"token":token})).unwrap();
+    for gesture in [false, true] {
+        if gesture {
+            assert!(a.input(6, 0., 0., 0., 0., 16, true));
+        } else {
+            assert!(a.input(0, 639., 220., 12., 0., 0, false));
+        }
+        let request = b.event("native_enter");
+        let ticket = &request["token"];
+        assert_eq!(request["pointer"], true);
+        assert!(request["x"].is_number() && request["y"].is_number());
+        assert_eq!(op("native_probe", ticket)["ok"], true);
+        let refused = op("native_reject", ticket);
+        assert_eq!(refused["ok"], true);
+        assert_eq!(refused["edge"], !gesture);
+        assert_eq!(op("native_confirm", ticket)["ok"], false);
+        assert_eq!(op("native_reject", ticket)["ok"], false);
+        a.wait("Windows gave pointer back", |v| v["remote"] == false);
+        // One push can produce dozens of HID reports before a window has
+        // activated. A state refresh must not let these immediately re-enter.
+        b.cmd(json!({"op":"receiver_ready","enabled":false}));
+        b.cmd(json!({"op":"receiver_ready","enabled":true}));
+        for _ in 0..80 {
+            assert!(
+                !a.input(0, 639., 220., 12., 0., 0, false),
+                "retried rejected entry"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(a.view()["active"], true);
+        assert_eq!(b.view()["active"], true);
+        assert_eq!(
+            a.engine.command(json!({"op":"metrics"})).unwrap()["ack_us"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(b.view()["prefs"]["control"], true);
+        assert!(!a.view()["message"].as_str().unwrap().is_empty());
+        while let Some(e) = b.engine.wait(0) {
+            assert!(!matches!(
+                e["kind"].as_str(),
+                Some("motion" | "input" | "native_enter")
+            ));
+        }
+        a.wait("Windows accepts a fresh crossing", |v| {
+            v["can_capture"] == true
+        });
+    }
+    assert!(a.input(0, 639., 220., 12., 0., 0, false));
+    let active = b.event("native_enter")["token"].clone();
+    assert_eq!(op("native_confirm", &active)["ok"], true);
+    a.wait("new entry accepted", |v| v["remote"] == true);
+    assert_eq!(op("native_reject", &active)["edge"], false);
+    a.wait("stuck after entry", |v| v["remote"] == false);
+    assert_eq!(b.view()["active"], true);
+}
+
+#[test]
+fn a_temporary_mac_cannot_request_windows_foreground_recovery_or_admin_input() {
+    let w = Desk::new("Windows", 1);
+    let m = Desk::new("macOS", 1);
+    temporary_pin(&w, &m, false);
+    w.cmd(json!({"op":"layout","source":m.id}));
+    w.play();
+    m.wait("guest is source", |v| v["source"] == true);
+    m.live(1);
+    w.live(1);
+    w.cmd(json!({"op":"receiver_ready","enabled":true,"native_ack":true}));
+    assert!(m.input(6, 0., 0., 0., 0., 16, true));
+    let event = w.event("native_enter");
+    assert_eq!(event["paired_pointer"], false);
+    let refused = w
+        .engine
+        .command(json!({"op":"native_reject","token":event["token"]}))
+        .unwrap();
+    assert_eq!(refused["edge"], false);
+}
+
+#[test]
+fn blocked_windows_does_not_steal_android_or_replay_input_after_a_desktop_switch() {
+    let m = Desk::new("macOS", 1);
+    let w = Desk::new("Windows", 2);
+    let a = Desk::new("Android", 1);
+    m.pair(&w);
+    m.pair(&a);
+    w.pair(&a);
+    m.play();
+    for p in [&m, &w, &a] {
+        p.live(2);
+    }
+    let mut map = m.view()["layout"]["screens"].clone();
+    for row in map.as_array_mut().unwrap() {
+        let (x, y) = if row["node"] == m.id {
+            (0, 0)
+        } else if row["node"] == a.id {
+            (640, 0)
+        } else if row["id"] == "0" {
+            (0, -480)
+        } else {
+            (640, -480)
+        };
+        row["x"] = json!(x);
+        row["y"] = json!(y);
+    }
+    m.cmd(json!({"op":"layout","source":m.id,"screens":map}));
+    let epoch = m.view()["layout"]["epoch"].clone();
+    for p in [&m, &w, &a] {
+        p.wait("same desk", |v| v["layout"]["epoch"] == epoch);
+        p.live(2);
+        p.drain();
+    }
+    w.cmd(json!({"op":"receiver_ready","enabled":true,"native_ack":true}));
+    assert!(m.input(0, 200., 0., 0., -12., 0, false));
+    let e = w.event("native_enter");
+    assert_eq!(e["paired_pointer"], true);
+    let old = &e["token"];
+    assert!(m.input(3, 0., 0., 0., 0., 4, true));
+    w.event("input");
+    let rejected = w
+        .engine
+        .command(json!({"op":"native_reject","token":old}))
+        .unwrap();
+    assert_eq!(
+        rejected["edge"], false,
+        "a held key disarms automatic window changes"
+    );
+    m.wait("Mac released", |v| v["remote"] == false);
+    m.input(3, 0., 0., 0., 0., 4, false);
+    w.cmd(json!({"op":"receiver_ready","enabled":false,"reason":"desktop"}));
+    w.drain();
+    assert!(!m.input(0, 200., 0., 0., -16., 0, false));
+    assert!(m.input(0, 639., 195., 20., 0., 0, false));
+    a.event("motion");
+    m.wait("Android can still be reached", |v| {
+        v["focus"] == a.id && v["remote"] == true
+    });
+    thread::sleep(Duration::from_millis(1650));
+    assert!(
+        !m.engine.state.lock().can_input(&w.id),
+        "retry timer must not override an unavailable desktop"
+    );
+    assert!(m.input(3, 0., 0., 0., 0., 5, true));
+    assert_eq!(a.event("input")["code"], 5);
+    m.input(3, 0., 0., 0., 0., 5, false);
+    w.cmd(json!({"op":"receiver_ready","enabled":true}));
+    m.wait("desktop back", |_| m.engine.state.lock().can_input(&w.id));
+    assert_eq!(
+        m.view()["focus"],
+        a.id,
+        "returning desktop must not steal focus"
+    );
+    assert!(m.input(0, 639., 195., -200., 0., 0, false));
+    m.wait("back on Mac", |v| v["remote"] == false);
+    while let Some(e) = w.engine.wait(0) {
+        assert!(!matches!(
+            e["kind"].as_str(),
+            Some("motion" | "native_enter" | "input")
+        ));
+    }
+    assert_eq!(
+        w.engine
+            .command(json!({"op":"native_confirm","token":old}))
+            .unwrap()["ok"],
+        false
+    );
+    assert!(m.input(0, 200., 0., 0., -16., 0, false));
+    let new = w.event("native_enter");
+    assert_ne!(new["token"], *old);
+    assert_eq!(
+        w.engine
+            .command(json!({"op":"native_confirm","token":new["token"]}))
+            .unwrap()["ok"],
+        true
+    );
+    m.wait("fresh Windows crossing", |v| {
+        v["focus"] == w.id && v["remote"] == true
+    });
+}
+
+#[test]
 fn mac_native_dispatcher_must_confirm_before_the_source_commits() {
     let a = Desk::new("Windows", 1);
     let b = Desk::new("macOS", 1);
@@ -3187,5 +3389,75 @@ fn mac_at_top_windows_above_does_not_reenter_on_a_reversal_or_queued_motion() {
         }
         assert!(m.input(5, 0., 0., 0., 1., 0, false));
     }
+    assert_eq!(m.view()["focus"], m.id);
+}
+
+#[test]
+fn ordinary_mouse_rebound_after_a_fast_landing_does_not_ping_pong_or_skip_a_corner() {
+    let m = Desk::new("macOS", 1);
+    let w = Desk::new("Windows", 2);
+    let a = Desk::new("Android", 1);
+    m.pair(&w);
+    m.pair(&a);
+    w.pair(&a);
+    m.play();
+    for d in [&m, &w, &a] {
+        d.live(2);
+    }
+    let mut map = m.view()["layout"]["screens"].clone();
+    for row in map.as_array_mut().unwrap() {
+        let (x, y) = if row["node"] == m.id {
+            (0, 0)
+        } else if row["node"] == a.id {
+            (640, 0)
+        } else if row["id"] == "0" {
+            (0, -480)
+        } else {
+            (640, -480)
+        };
+        row["x"] = json!(x);
+        row["y"] = json!(y);
+    }
+    m.cmd(json!({"op":"layout","screens":map,"source":m.id}));
+    for d in [&m, &w, &a] {
+        d.wait("layout", |v| v["layout"]["screens"] == map);
+        d.live(2);
+        d.drain();
+    }
+    let ready = || {
+        m.wait("settled crossing", |_| {
+            m.engine.state.lock().router.pending.is_none()
+        })
+    };
+    assert!(m.input(0, 246., 0., 0., -8., 0, false));
+    ready();
+    // A 7-10 px rebound used to defeat the shallow-landing check. A small
+    // pause between HID reports should not make an accidental return valid.
+    thread::sleep(Duration::from_millis(195));
+    for _ in 0..8 {
+        assert!(m.input(5, 0., 0., 0., 9., 0, false));
+        assert_eq!(
+            m.view()["focus"],
+            w.id,
+            "single reverse sample bounced to Mac"
+        );
+        assert!(m.input(5, 0., 0., 0., -9., 0, false));
+    }
+    assert!(m.input(5, 0., 0., 0., 28., 0, false));
+    assert_eq!(m.view()["focus"], m.id);
+    // At the three-way junction a small diagonal must not skip the tablet.
+    assert!(m.input(0, 639., 3., 4., 0., 0, false));
+    ready();
+    assert_eq!(m.view()["focus"], a.id);
+    assert!(m.input(5, 0., 0., 0., -6., 0, false));
+    assert_eq!(m.view()["focus"], a.id, "slid through the corner");
+    assert!(m.input(5, 0., 0., 0., -20., 0, false));
+    ready();
+    assert_eq!(m.view()["focus"], w.id, "a real upward push must work");
+    assert!(m.input(5, 0., 0., 0., 60., 0, false));
+    ready();
+    assert_eq!(m.view()["focus"], a.id);
+    // Deliberate horizontal return remains immediate.
+    assert!(m.input(5, 0., 0., -75., 0., 0, false));
     assert_eq!(m.view()["focus"], m.id);
 }

@@ -24,6 +24,11 @@ internal static class ShellLinks {
         if(shell==null)throw new InvalidOperationException("Windows Shell unavailable");
         return shell;
     }
+    internal static void ActivateSelf(int processId){
+        dynamic shell=Shell();
+        try{shell.AppActivate(processId);}
+        finally{Marshal.FinalReleaseComObject(shell);}
+    }
     static bool Owned(string path,string exe,bool direct,out string arguments){
         arguments="";
         if(!File.Exists(path)||(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)return false;

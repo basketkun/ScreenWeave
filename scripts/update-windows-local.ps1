@@ -101,6 +101,10 @@ try {
     $verified=Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
     if(!$verified.success -or !$verified.updates -or !$verified.inputLoop -or !$verified.mouseProfiles){throw 'Incomplete self-test'}
     if($Version -ge [version]'0.3.5.21' -and (!$verified.loginStartup -or !$verified.independentInput)){throw 'Login shortcut and native dispatch checks are required'}
+    if($Version -ge [version]'0.3.5.25' -and !$verified.pairedLink){throw 'Paired input transport test required'}
+    if($Version -ge [version]'0.3.5.24' -and !$verified.adminInput){throw 'Paired desktop input tests are required'}
+    if($Version -ge [version]'0.3.5.23' -and !$verified.pointerRecovery){throw 'Foreground recovery tests are required'}
+    if($Version -ge [version]'0.3.5.22' -and !$verified.pointerLanding){throw 'Pointer landing tests are required'}
     [IO.File]::Delete($report)
     Assert-Package $stage
     if($VerifyOnly){Write-Output "PASS package and update self-test $Version";return}

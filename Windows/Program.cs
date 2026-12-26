@@ -58,6 +58,10 @@ sealed class Program : Application {
             var buttonRecovery=LocalMouseButtons.SelfTest();
             var loginStartup=ShellLinks.LoginTest(temp.FullName,Environment.ProcessPath!);
             var independentInput=EventDelivery.SelfTest();
+            var pointerLanding=Input.LandingSelfTest();
+            var pointerRecovery=Input.RecoverySelfTest();
+            var adminInput=Input.AdminSelfTest();
+            var pairedLink=Input.AdminLinkSelfTest();
             var inputLoop=independentInput&&InputLoop.SelfTest()&&MouseHookHealth.SelfTest()&&buttonRecovery&&Input.MotionSelfTest();
             var updates=LocalUpdate.SelfTest(temp.FullName)&&DeskWindow.UpdateSelfTest();
             var localConfig=ClipboardBridge.ConfigurationSelfTest();
@@ -74,8 +78,8 @@ sealed class Program : Application {
             var explorerSend=ExplorerSend.SelfTest();
             var deviceShortcuts=DeviceShortcuts.SelfTest(temp.FullName);
             var filePreparation=FilePreparation.SelfTest();
-            var success=loginStartup&&filePreparation&&deviceShortcuts&&explorerSend&&fileInbox&&localConfig&&updates&&inputLoop&&radio&&mouseProfiles&&safe&&monitorIds&&KeyMap.FromVk[67]==6&&KeyMap.ToVk[25]==86&&state.O("layout").A("screens").Count()==ds.Count;
-            File.WriteAllText(file,JsonSerializer.Serialize(new{success,loginStartup,explorerSend,deviceShortcuts,filePreparation,fileInbox,safe,monitorIds,mouseProfiles,inputLoop,independentInput,buttonRecovery,localConfig,updates,radio,session=Process.GetCurrentProcess().SessionId,displays=ds.Select(d=>new{d.w,d.h,d.x,d.y,d.rotation,d.scale,mirror=d.mirrors.Length}),mapped=KeyMap.ToVk.Count}));
+            var success=pairedLink&&adminInput&&pointerRecovery&&pointerLanding&&loginStartup&&filePreparation&&deviceShortcuts&&explorerSend&&fileInbox&&localConfig&&updates&&inputLoop&&radio&&mouseProfiles&&safe&&monitorIds&&KeyMap.FromVk[67]==6&&KeyMap.ToVk[25]==86&&state.O("layout").A("screens").Count()==ds.Count;
+            File.WriteAllText(file,JsonSerializer.Serialize(new{success,pairedLink,adminInput,pointerRecovery,pointerLanding,loginStartup,explorerSend,deviceShortcuts,filePreparation,fileInbox,safe,monitorIds,mouseProfiles,inputLoop,independentInput,buttonRecovery,localConfig,updates,radio,session=Process.GetCurrentProcess().SessionId,displays=ds.Select(d=>new{d.w,d.h,d.x,d.y,d.rotation,d.scale,mirror=d.mirrors.Length}),mapped=KeyMap.ToVk.Count}));
             return success?0:1;
         }catch(Exception e){File.WriteAllText(file,e.ToString());return 2;}
         finally{try{temp.Delete(true);}catch{}}
@@ -108,6 +112,7 @@ sealed class Program : Application {
     }
     [STAThread]static int Main(string[] args){
         Displays.SetProcessDpiAwarenessContext(new IntPtr(-4));
+        if(args.Length>0&&args[0] is Input.AdminMode or Input.LinkTestMode)return Input.ServeAdmin(args);
         bool direct=args.Length>0&&args[0]==ShellLinks.Direct;
         bool manual=args.Length>0&&args[0]==ShellLinks.Manual;
         string[]? selection=direct?args:manual?args[1..]:null;
@@ -174,7 +179,14 @@ sealed class Program : Application {
     }
     void Initialize(){
         Core=new Engine();Board=new ClipboardBridge(Core,Dispatcher){Notify=Notice};
-        Input=new Input(Core,Board,Dispatcher){Notify=Notice,CaptureChanged=Capture};
+        Input=new Input(Core,Board,Dispatcher){Notify=Notice,CaptureChanged=Capture,
+            AdminChanged=()=>desk?.RefreshState(),
+            RecoveryEnabled=Input.LoadRecovery(),ShowForRecovery=()=>{
+                if(closing||pairing!=null||sendMenu!=null||fileReader.Busy)return false;
+                Open();
+                if(Input.AdminEnabled&&!Input.AdminActive)desk?.ExplainBlockedPointer();
+                return true;
+            }};
         tray=new Forms.NotifyIcon{Icon=System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!),Visible=true,Text="屏间"};
         tray.DoubleClick+=(_,_)=>Open();
         tray.BalloonTipClicked+=(_,_)=>{if(WaitingFiles>0){Open();desk?.Navigate(2);}};
@@ -184,7 +196,7 @@ sealed class Program : Application {
         SystemEvents.DisplaySettingsChanged+=DisplayChanged;
         SystemEvents.PowerModeChanged+=PowerChanged;
         SystemEvents.SessionSwitch+=SessionChanged;
-        Core.Send(new{op="receiver_ready",enabled=true,native_ack=true});
+        Input.WatchDesktop();
         shortcuts=DeviceShortcuts.Installed();
         Refresh();Core.Listen(Dispatcher,Input.Native,ProcessEvent);
         localUpdate=LocalUpdate.Listen(Dispatcher,()=>!closing&&sendMenu==null&&!fileReader.Busy&&LocalUpdate.Idle(Core.Send(new{op="state"})),()=>Shutdown());
@@ -209,6 +221,10 @@ sealed class Program : Application {
         menu.Items.Clear();
         menu.Items.Add("屏间 · "+State.S("status")).Enabled=false;
         menu.Items.Add("打开屏间",null,(_,_)=>Open());
+        if(Input.AdminEnabled){
+            string title=Input.AdminActive?"结束管理员窗口控制":Input.AdminPending?"等待 Windows 确认…":"授权控制管理员窗口…";
+            menu.Items.Add(title,null,(_,_)=>{if(Input.AdminActive)Input.EndAdmin();else{Open();desk?.Navigate(1);Input.RequestAdmin();}}).Enabled=!Input.AdminPending;
+        }
         bool login=LoginEnabled;
         var startup=new Forms.ToolStripMenuItem("登录后在托盘运行"){Checked=login};
         startup.Click+=(_,_)=>SetLogin(!login);

@@ -27,7 +27,35 @@ sealed partial class DeskWindow : Window {
         button.Margin=new(0,12,0,8);button.HorizontalAlignment=HorizontalAlignment.Left;
         stack.Children.Add(button);
     }
-    int page;string selected="";bool dragging;
+    int page;string selected="";bool dragging,blockedHint;
+    internal void ExplainBlockedPointer(){
+        blockedHint=true;
+        Navigate(0);
+    }
+    // The desktop the user just tried to enter is the right place to explain
+    // the obstruction. A menu or a tour of settings must never be required.
+    void AdminAccess(StackPanel stack){
+        var host=app.Input;
+        if(host?.AdminEnabled==false||app.State.B("source")||!app.State.B("active"))return;
+        if(!app.Peers.Any(d=>d.B("online")&&!d.B("temporary")&&d.S("os") is "macOS" or "Windows"))return;
+        bool live=host?.AdminActive==true,waiting=host?.AdminPending==true;
+        string title=live?"管理员窗口控制已授权":waiting?"请在 Windows 上确认":blockedHint?
+            "管理员窗口挡住了鼠标":"需要控制管理员窗口？";
+        string help=live?"仅本次共享键鼠。退出屏间后自动结束。":waiting?
+            "确认后再从相邻屏幕移入。取消后仍可操作普通窗口。":blockedHint?
+            "已收回键鼠。允许后重新碰边，或切到普通窗口继续。":
+            "普通窗口可直接穿屏。需要时在本机确认，退出屏间即结束。";
+        var actions=Stack(true);
+        if(blockedHint&&!live&&!waiting)actions.Children.Add(UI.Button("暂不",()=>{blockedHint=false;RefreshState();},false,true));
+        if(!waiting){
+            var action=UI.Button(live?"结束授权":"本次允许",()=>{
+                if(live)host?.EndAdmin();else host?.RequestAdmin();
+            },blockedHint&&!live,true);
+            action.IsEnabled=host!=null;
+            actions.Children.Add(action);
+        }
+        stack.Children.Add(Card(Row(title,help,actions,"\uE72E",blockedHint&&!live?"#CB6A12":"#2465CF")));
+    }
     static readonly string[] titles={"屏幕排列","键盘与鼠标","文件传输","设备与权限","鼠标与快捷键","剪贴板","Agent"};
     static readonly string[] icons={"\uE7F4","\uE713","\uE8B7","\uE72E","\uE962","\uE77F","\uE7C9"};
     internal DeskWindow(Program owner) {
@@ -67,6 +95,7 @@ sealed partial class DeskWindow : Window {
         notice.Margin=new(2,5,0,1);notice.MinHeight=21;DockPanel.SetDock(notice,Dock.Bottom);pane.Children.Add(notice);
         if(scroll.Parent is Panel old)old.Children.Remove(scroll);
         var stack=Stack();
+        if(page==0&&blockedHint)AdminAccess(stack);
         UpdateBanner(stack);
         if(!app.State.B("leader_alive"))stack.Children.Add(Card(Row("主设备离线","全部共享已暂停。可在其他设备上手动指定同一台新主设备。",UI.Button("本机接任",()=>app.Command(new{op="lead",id=app.Me})),"\uE769","#E68721")));
         string request=app.State.S("request");
@@ -125,6 +154,7 @@ sealed partial class DeskWindow : Window {
         var title=Split(Text($"{app.Devices.Count(d=>d.B("online"))} 台设备 · {screens.Count} 块屏幕",13.5,Muted,true),tools);title.Margin=new(1,0,1,13);stack.Children.Add(title);
         var canvas=new Canvas{Height=296,Background=GridBrush(),ClipToBounds=true};stack.Children.Add(Card(canvas,0,10));
         canvas.SizeChanged+=(_,_)=>PaintMap(canvas,screens);
+        if(!blockedHint)AdminAccess(stack);
         var current=screens.FirstOrDefault(s=>key(s)==selected);
         if(current!=null){
             var desc=app.Display(current);string extra=desc.Strings("mirrors").Any()?" · 含镜像屏":"";
@@ -219,6 +249,12 @@ sealed partial class DeskWindow : Window {
                 var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(bmp));
                 using var stream=File.Create(Path.Combine(path,(UI.Dark?"windows-dark-":"windows-")+i+".png"));png.Save(stream);
             }
+            w.ExplainBlockedPointer();
+            w.root.Measure(new Size(960,682));w.root.Arrange(new Rect(0,0,960,682));w.root.UpdateLayout();
+            var blocked=new RenderTargetBitmap(960,682,96,96,PixelFormats.Pbgra32);
+            blocked.Render(w.root);
+            var frame=new PngBitmapEncoder();frame.Frames.Add(BitmapFrame.Create(blocked));
+            using(var file=File.Create(Path.Combine(path,UI.Dark?"windows-dark-blocked.png":"windows-blocked.png")))frame.Save(file);
             // Losing an Agent target cannot select a different device, retain a
             // pending action, or silently fall back to the primary display.
             if(w.agentPeer!="")throw new InvalidOperationException("multiple targets auto-selected");
@@ -249,6 +285,21 @@ sealed partial class DeskWindow : Window {
         bool login=Program.LoginEnabled;
         stack.Children.Add(Card(Row("开机自启",login&&Program.StartupDisabled?"Windows 已禁用，请在系统的「启动应用」中允许屏间":"登录 Windows 后在托盘运行，不弹出窗口",
             Toggle("开机自启",login,app.SetLogin),"\uE7E8","#138F81")));
+        var admin=Stack();
+        var inputHost=app.Input;
+        bool available=inputHost?.AdminEnabled??true;
+        bool authorized=inputHost?.AdminActive==true;
+        bool pending=inputHost?.AdminPending==true;
+        admin.Children.Add(Row("控制管理员窗口",!available?"只控制普通窗口":authorized?"本次已授权 · 退出屏间即结束":pending?"请在这台电脑上确认 Windows 提示":"已开启 · 还需在本机授权一次，退出屏间后失效",
+            Toggle("控制管理员窗口",available,v=>inputHost?.SetAdminEnabled(v),inputHost!=null),"\uE72E","#2465CF"));
+        if(available&&!pending){
+            var button=UI.Button(authorized?"结束授权":"本次允许",()=>{if(authorized)inputHost?.EndAdmin();else inputHost?.RequestAdmin();},!authorized,true);
+            button.IsEnabled=inputHost!=null;
+            admin.Children.Add(Row("仅共享键鼠","Windows 系统确认框仍需在本机操作。文件和 Agent 权限不变。",button,border:true));
+        }
+        stack.Children.Add(Card(admin));
+        stack.Children.Add(Card(Row("受阻时切回屏间","仅在碰边时确实无法移动、且没有按住键鼠时切回。",
+            Toggle("受阻时切回屏间",app.Input?.RecoveryEnabled??true,v=>{if(app.Input?.SetRecovery(v)!=true)app.Notice("无法保存指针恢复设置");RefreshState();},app.Input!=null),"\uE7C9","#138F81")));
         stack.Children.Add(Card(Row("鼠标与快捷键","设置侧键、拇指轮和拇指托手势",UI.Button("打开",()=>Navigate(4),false,true),"\uE962","#357BD7")));
         Details(stack,"切屏选项",showSharing,()=>showSharing=!showSharing);
         if(showSharing){

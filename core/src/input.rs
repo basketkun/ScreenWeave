@@ -25,6 +25,25 @@ pub(crate) struct InputHealth {
     pub busy_returns: u64,
     pub hook_repairs: u64,
     pub native_confirmed: u64,
+    pub pointer_blocked: u64,
+    pub blocked_edges: u64,
+    pub desktop_interruptions: u64,
+    pub admin_sessions: u64,
+    pub admin_ended: u64,
+    pub admin_canceled: u64,
+    pub admin_start_failed: u64,
+    pub admin_connect_failed: u64,
+    pub admin_verify_failed: u64,
+    pub admin_landings: u64,
+    pub recovery_attempts: u64,
+    pub recovery_confirmed: u64,
+    pub recovery_fallbacks: u64,
+    pub recovery_not_edge: u64,
+    pub recovery_moved: u64,
+    pub recovery_busy: u64,
+    pub recovery_restricted: u64,
+    pub recovery_refused: u64,
+    pub seam_reversals_filtered: u64,
     pub native_timeouts: u64,
     pub remote_hook_repairs: u64,
     pub local_click_returns: u64,
@@ -88,49 +107,74 @@ pub(crate) struct WakeAttempt {
     until: Instant,
     announced: bool,
 }
-// Only resist a reversal across the exact seam we just crossed, and only
-// for a shallow landing. Count signed travel, including deltas clipped by
-// the desktop, so slow deliberate returns work without waiting on a timer.
+// A small reversal after crossing a seam must not transfer ownership again.
+// Accumulate signed distance on each axis so a deliberate push works at any
+// speed, including several 1px reports clipped at the boundary. A three-way
+// corner can have a different neighbour on the other axis.
 struct SeamReturn {
-    source: usize,
     landed: usize,
-    toward_source: Point,
-    travel: f64,
+    travel: Point,
     entered: Instant,
 }
 impl SeamReturn {
+    const PRESSURE: f64 = 12.;
+    const LIFETIME: Duration = Duration::from_millis(420);
     fn new(map: &[Screen], source: usize, hit: Passage) -> Option<Self> {
         let a = map.get(source)?;
         let b = map.get(hit.index)?;
         if a.node == b.node || !a.adjacent(b) {
             return None;
         }
-        let (x, y, inset) = if a.right() == b.x {
-            (-1., 0., hit.point.x - f64::from(b.x))
+        let depth = if a.right() == b.x {
+            hit.point.x - f64::from(b.x)
         } else if a.x == b.right() {
-            (1., 0., f64::from(b.right()) - hit.point.x)
+            f64::from(b.right()) - hit.point.x
         } else if a.bottom() == b.y {
-            (0., -1., hit.point.y - f64::from(b.y))
+            hit.point.y - f64::from(b.y)
         } else {
-            (0., 1., f64::from(b.bottom()) - hit.point.y)
+            f64::from(b.bottom()) - hit.point.y
         };
-        (inset < 5.).then(|| Self {
-            source,
+        (depth < Self::PRESSURE).then(|| Self {
             landed: hit.index,
-            toward_source: Point { x, y },
-            travel: 0.,
+            travel: Point::default(),
             entered: Instant::now(),
         })
     }
-    fn filter(&mut self, index: usize, dx: f64, dy: f64, hit: &Passage) -> Option<bool> {
-        if index != self.landed
-            || self.entered.elapsed() >= Duration::from_millis(170)
-            || (hit.crossed && hit.index != self.source)
-        {
+    fn filter(
+        &mut self,
+        map: &[Screen],
+        index: usize,
+        dx: f64,
+        dy: f64,
+        hit: &Passage,
+    ) -> Option<bool> {
+        if index != self.landed || self.entered.elapsed() >= Self::LIFETIME {
             return None;
         }
-        self.travel += self.toward_source.x * dx + self.toward_source.y * dy;
-        (self.travel.abs() < 7.).then_some(hit.crossed)
+        let here = &map[index];
+        let next = &map[hit.index];
+        if hit.crossed && here.node == next.node {
+            return None;
+        }
+        self.travel.x += dx;
+        self.travel.y += dy;
+        if !hit.crossed {
+            let inside = (hit.point.x - f64::from(here.x))
+                .min(f64::from(here.right()) - hit.point.x)
+                .min(hit.point.y - f64::from(here.y))
+                .min(f64::from(here.bottom()) - hit.point.y);
+            return (inside < Self::PRESSURE).then_some(false);
+        }
+        let pressure = if here.right() == next.x {
+            self.travel.x
+        } else if here.x == next.right() {
+            -self.travel.x
+        } else if here.bottom() == next.y {
+            self.travel.y
+        } else {
+            -self.travel.y
+        };
+        (pressure < Self::PRESSURE).then_some(true)
     }
 }
 #[derive(Default)]
@@ -141,6 +185,7 @@ pub struct Router {
     pub focus: u64,
     pub pending: Option<Instant>,
     pending_native: Option<Instant>,
+    native_edge: bool,
     native_alive: Option<Instant>,
     native_probe: bool,
     pub latencies: Vec<u32>,
@@ -369,7 +414,7 @@ impl State {
                 self.wake_from_edge(&to.node.clone());
             }
         } else if self.can_input(&to.node) {
-            self.transition(wait.from, wait.hit);
+            self.transition(wait.from, wait.hit, true);
             self.refresh_hook_route();
         }
     }
@@ -444,7 +489,9 @@ impl State {
                 .last_button
                 .is_some_and(|t| t.elapsed() < Duration::from_millis(50));
         let manual_key = action == "physical_key";
+        let edge_entry = action == "edge_enter";
         let event = Input {
+            edge_entry,
             manual_key,
             login_session: link
                 .info
@@ -455,7 +502,14 @@ impl State {
             after_button: (action == "move" && self.router.button_seq != 0)
                 .then_some(self.router.button_seq),
             focus: self.router.focus,
-            action: if manual_key { "key" } else { action }.into(),
+            action: if manual_key {
+                "key"
+            } else if edge_entry {
+                "enter"
+            } else {
+                action
+            }
+            .into(),
             screen: screen.map(|s| s.id.clone()).unwrap_or_default(),
             x: self.router.position.x,
             y: self.router.position.y,
@@ -588,8 +642,11 @@ impl State {
             |n| self.can_input(n) || self.can_wake(n) || self.can_signal_sleeping(n),
         );
         if let Some(guard) = &mut self.router.seam_return {
-            match guard.filter(index, mx, my, &hit) {
-                Some(true) => hit = advance(&l.screens, index, pos, mx, my, |_| false),
+            match guard.filter(&l.screens, index, mx, my, &hit) {
+                Some(true) => {
+                    self.input_health.seam_reversals_filtered += 1;
+                    hit = advance(&l.screens, index, pos, mx, my, |_| false);
+                }
                 Some(false) => (),
                 None => self.router.seam_return = None,
             }
@@ -667,7 +724,7 @@ impl State {
             }
             return false;
         }
-        self.transition(index, hit)
+        self.transition(index, hit, true)
     }
     fn cycle_device(&mut self, forward: bool) -> bool {
         if !self.source()
@@ -712,9 +769,10 @@ impl State {
                     y: f64::from(s.y) + f64::from(s.h) * 0.5,
                 },
             },
+            false,
         )
     }
-    fn transition(&mut self, source: usize, hit: Passage) -> bool {
+    fn transition(&mut self, source: usize, hit: Passage, from_edge: bool) -> bool {
         let from = self.saved.layout.screens[source].node.clone();
         let remote = self.router.remote(self);
         let next = &self.saved.layout.screens[hit.index];
@@ -760,7 +818,13 @@ impl State {
         } else if changed {
             self.input_health.handoffs += 1;
             self.router.pending = Some(Instant::now());
-            if !self.emit("enter", 0, false, 0., 0., false) {
+            let action =
+                if from_edge && self.router.suppress.is_empty() && self.router.buttons.is_empty() {
+                    "edge_enter"
+                } else {
+                    "enter"
+                };
+            if !self.emit(action, 0, false, 0., 0., false) {
                 self.release_input();
                 return false;
             }
@@ -783,6 +847,8 @@ impl State {
             .is_some_and(|p| p.dev.os == "Android" && p.info.as_ref().is_some_and(|i| i.locked))
     }
     pub fn button(&mut self, code: i32, down: bool) -> bool {
+        // A discrete physical action ends the preceding crossing gesture.
+        self.router.seam_return = None;
         if code != 1 && self.tablet_lock(self.router.focus_id(self)) {
             return true;
         }
@@ -922,6 +988,8 @@ impl State {
         true
     }
     pub fn scroll(&mut self, x: f64, y: f64) -> bool {
+        // A discrete physical action ends the preceding crossing gesture.
+        self.router.seam_return = None;
         if self.tablet_lock(self.router.focus_id(self)) {
             return true;
         }
@@ -933,6 +1001,8 @@ impl State {
             && self.emit("scroll", 0, false, x, y, false)
     }
     pub fn key(&mut self, code: i32, down: bool) -> bool {
+        // A discrete physical action ends the preceding crossing gesture.
+        self.router.seam_return = None;
         if self.tablet_lock(self.router.focus_id(self)) {
             return true;
         }
@@ -991,6 +1061,7 @@ impl State {
         let l = &self.saved.layout;
         let login = self.login_receiver();
         if !self.authorized(id, epoch)
+            || self.pointer_blocked_until.is_some()
             || (self.screen_off && !login)
             || e.login_session != self.login_session
             || !self.saved.prefs.control
@@ -1039,13 +1110,35 @@ impl State {
             self.router.owner = id.into();
             self.events.send(json!({"kind":"release"}));
             if self.native_ack {
-                // Wait for the actual UI dispatcher before acknowledging an
-                // enter. The wire protocol and older endpoints stay unchanged.
+                // Windows verifies the first native position independently of
+                // any later motion coalesced by the platform event queue.
                 self.native_token = self.native_token.wrapping_add(1);
                 self.router.pending_native = Some(Instant::now());
-                self.events
-                    .send(json!({"kind":"native_enter","token":self.native_token,
-                    "epoch":epoch,"login":login,"login_generation":self.login_generation}));
+                self.router.native_edge = e.edge_entry
+                    && e.action == "enter"
+                    && !self.guest(id)
+                    && self.saved.trusted.contains_key(id);
+                let mut native = json!({"kind":"native_enter","token":self.native_token,
+                    "epoch":epoch,"login":login,"login_generation":self.login_generation});
+                if self.os == "Windows" && e.action == "enter" {
+                    native["pointer"] = json!(true);
+                    // This flag exists only in the local host event. A packet
+                    // from a guest or an Agent command cannot opt into it.
+                    native["paired_pointer"] = json!(
+                        !login
+                            && !self.guest(id)
+                            && self.saved.trusted.contains_key(id)
+                            && matches!(self.links[id].dev.os.as_str(), "Windows" | "macOS")
+                    );
+                    if let Some(screen) = l.screens.iter().find(|s| s.same(&self.me, &e.screen)) {
+                        if let Some(q) = self.pixel(screen, screen.clamp(Point { x: e.x, y: e.y }))
+                        {
+                            native["x"] = json!(q.x);
+                            native["y"] = json!(q.y);
+                        }
+                    }
+                }
+                self.events.send(native);
             } else {
                 self.tell(
                     id,
@@ -1058,6 +1151,10 @@ impl State {
         }
         if self.router.owner != id || self.router.rx_focus != e.focus {
             return Ok(());
+        }
+        if !entering && e.action != "move" {
+            // Never surface a window for a click, key or scroll in flight.
+            self.router.native_edge = false;
         }
         if e.action == "leave" {
             self.router.native_alive = None;
@@ -1119,6 +1216,40 @@ impl State {
         );
         Ok(())
     }
+    pub(crate) fn windows_route(&self, token: u64) -> bool {
+        let id = &self.router.owner;
+        self.os == "Windows"
+            && self.native_ack
+            && token == self.native_token
+            && self.receiver_ready
+            && !self.screen_off
+            && self.saved.prefs.control
+            && !id.is_empty()
+            && self.saved.layout.origin() == id
+            && self.authorized(id, &self.saved.layout.epoch)
+    }
+    pub(crate) fn probe_native(&self, token: u64) -> bool {
+        self.windows_route(token)
+            && self
+                .router
+                .pending_native
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(450))
+    }
+    pub(crate) fn reject_native(&mut self, token: u64) -> Option<bool> {
+        if !self.windows_route(token)
+            || (self.router.pending_native.is_none() && self.router.native_alive.is_none())
+        {
+            return None;
+        }
+        let edge = self.router.native_edge && self.probe_native(token);
+        self.input_health.pointer_blocked += 1;
+        self.input_health.blocked_edges += u64::from(edge);
+        // Keep the route withdrawn long enough for a pending foreground
+        // change. Without this, one push at 125 Hz can trigger 50 entries.
+        self.pointer_blocked_until = Some(Instant::now() + Duration::from_millis(1350));
+        self.withdraw_native(true);
+        Some(edge)
+    }
     pub(crate) fn confirm_native(&mut self, token: u64) -> bool {
         if token != self.native_token || !self.native_ack {
             return false;
@@ -1162,17 +1293,23 @@ impl State {
         true
     }
     fn abandon_native(&mut self) {
-        if self.router.native_alive.is_some() && !self.router.owner.is_empty() {
+        self.input_health.native_timeouts += 1;
+        self.withdraw_native(false);
+    }
+    fn withdraw_native(&mut self, blocked: bool) {
+        if (blocked || self.router.native_alive.is_some()) && !self.router.owner.is_empty() {
             // The transport can still be healthy while an application stops
             // servicing events. Withdraw the route for this peer only. The
             // next isolated enter still needs a fresh native confirmation.
             let mut unavailable = self.info();
             unavailable.control = false;
+            unavailable.pointer_blocked = blocked;
             unavailable.login_session.clear();
             self.tell(&self.router.owner, Message::Info(unavailable));
-            self.tell(&self.router.owner, Message::Info(self.info()));
+            if !blocked {
+                self.tell(&self.router.owner, Message::Info(self.info()));
+            }
         }
-        self.input_health.native_timeouts += 1;
         self.events.discard_input();
         self.release_input();
     }

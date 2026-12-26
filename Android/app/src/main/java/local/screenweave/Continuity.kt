@@ -113,12 +113,8 @@ internal class Continuity(private val service:DeskService){
         val allowed=keep&&edgeWake&&!pm.isInteractive
         val locked=keep&&pm.isInteractive&&(kg.isKeyguardLocked||kg.isDeviceLocked)
         val v=Hub.state
-        val layout=v.map()
-        val source=layout.str("source").ifEmpty{layout.str("lead")}
-        val pc=if(allowed&&Hub.access&&v.prefs().bool("control")&&layout.bool("mouse")
-            &&!layout.bool("paused")&&!v.bool("halted"))v.rows("devices").firstOrNull{
-                it.str("id")==source&&it.str("os")=="Windows"&&!it.bool("temporary")&&!it.bool("bluetooth")
-            }else null
+        // The core uses the same eligibility check before sharing the sleep marker.
+        val pc=if(allowed&&Hub.access)v.rows("devices").firstOrNull{it.bool("wake_source")} else null
         discovery.update(pc?.str("id").orEmpty(),pc?.bool("ready")==true)
         val hint=discovery.marker
         if(force||allowed!=advertisedWake||locked!=advertisedLock||hint!=advertisedHint){
@@ -257,7 +253,7 @@ internal class Continuity(private val service:DeskService){
             val samsung=Build.MANUFACTURER.equals("samsung",ignoreCase=true)
             val tip=when{
                 !battery->"息屏后经常断开时，可将屏间的电池用量设为不受限制。"
-                samsung&&prefs.getBoolean("keep",true)&&prefs.getBoolean("wake",true)->"已允许后台运行。息屏断线时，从 Windows 碰边可尝试重连。几秒后仍未亮屏，按一次平板电源键即可重试。"
+                samsung&&prefs.getBoolean("keep",true)&&prefs.getBoolean("wake",true)->"已允许后台运行。息屏断线时，从 Mac 或 Windows 碰边可尝试重连。几秒后仍未亮屏，按一次平板电源键即可重试。"
                 samsung->"已允许后台运行。手动点亮平板后，屏间会尝试重连。"
                 else->"已免电池优化。若息屏时断开，点亮后会自动重连。"
             }

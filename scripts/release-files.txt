@@ -61,8 +61,11 @@ README_zh.md
 LICENSE
 README.md
 SECURITY.md
+Windows/AdminInput.cs
+Windows/AdminSession.cs
 Windows/Agent.cs
 Windows/ClipboardBridge.cs
+Windows/DesktopGuard.cs
 Windows/DeviceShortcuts.cs
 Windows/Displays.cs
 Windows/Engine.cs
@@ -81,6 +84,7 @@ Windows/MonitorIdentity.cs
 Windows/MousePanel.cs
 Windows/MouseProfiles.cs
 Windows/MouseRouter.cs
+Windows/PointerLanding.cs
 Windows/Program.cs
 Windows/Radio.cs
 Windows/ScreenWeave.Desktop.csproj

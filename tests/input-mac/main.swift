@@ -278,6 +278,11 @@ func sampleMotion(_ x: Double, _ y: Double, _ dx: Int64, _ dy: Int64) -> Bool {
   event.setIntegerValueField(.mouseEventDeltaY, value:dy)
   return sender.intercept(.mouseMoved,event)
 }
+// A queued event close to the old edge is more subtle than a jump across
+// the desktop. Its absolute coordinate disagrees with physical travel.
+sender.move(["warp":true,"x":1427,"y":425])
+check(!sampleMotion(1439,425,-2,0), "old point cannot pull against physical motion")
+check(!sampleMotion(1439,425,2,0) && !state(source).b("remote"), "stale edge cannot re-arm capture")
 sender.move(["warp":true,"x":1437,"y":425])
 check(!sampleMotion(1439, 5, 0, 1), "stale absolute position after return")
 check(sampleMotion(1439, 426, 11, 0) || sampleMotion(1439, 426, 11, 0), "cross to remote screen")

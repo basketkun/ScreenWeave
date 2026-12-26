@@ -31,9 +31,17 @@ def cross_series(req):
     x=639 if side==1 else 0
     drain()
     values=[]
+    guarded=0
     for _ in range(n):
         before=len(call(op='metrics')['ack_us'])
-        assert lib.sw_input(handle,0,x,220,side*7,0,0,0)==1
+        # Each lap returns shallowly and immediately reverses. One 7px
+        # report can now be correctly filtered as a bounce. Keep measuring
+        # the same physical pressure, including that first report. A second
+        # report in the same direction must cross with no timer or retry.
+        if not lib.sw_input(handle,0,x,220,side*7,0,0,0):
+            assert not state()['remote'], 'filtered reversal changed ownership'
+            guarded+=1
+            assert lib.sw_input(handle,0,x,220,side*7,0,0,0)==1, 'sustained push blocked'
         until=time.monotonic()+2
         while time.monotonic()<until:
             measured=call(op='metrics')['ack_us']
@@ -42,10 +50,11 @@ def cross_series(req):
         else:raise TimeoutError('focus was not acknowledged')
         values.append(measured[-1])
         assert lib.sw_input(handle,0,x,220,-side*18,0,0,0)==1
+        assert not state()['remote'], 'real reversal did not return the pointer'
         drain()
         time.sleep(.009)
     assert not state()['remote']
-    return dict(n=n,median_ms=round(statistics.median(values)/1000,3),
+    return dict(n=n,guarded=guarded,median_ms=round(statistics.median(values)/1000,3),
                 p95_ms=round(sorted(values)[math.ceil(n*.95)-1]/1000,3),max_ms=round(max(values)/1000,3))
 def dispatch(req):
     op=req.get('op')

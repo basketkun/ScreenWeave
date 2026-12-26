@@ -35,6 +35,14 @@ Rust 核心在 `core/src`。桌面与 Android 共用显示器几何、角色、�
 - `bluetooth.rs` 将原有 QUIC 数据包通过带长度的帧交给系统 RFCOMM 通道。Mac 使用 IOBluetooth，Windows 使用 [Winsock RFCOMM](https://learn.microsoft.com/en-us/windows/win32/bluetooth/bluetooth-and-socket)，Android 使用 BluetoothSocket。仅本机进程通过一次性票据接入桥接端口。系统蓝牙配对与屏间配对分别验证。Android 本机热点和普通网络使用同一局域网协议。
 - `assistant.rs` 让目标端保留本机控件引用，只返回筛选后可点击的短名称与编号。下一次请求会重新解析目标窗口和控件，其中按编号点击还要匹配上次查询、目标屏幕和有效期。Mac 使用 AXPress，Windows 使用 UI Automation，Android 使用 AccessibilityNodeInfo。桌面端本机接口默认开启，仅监听回环地址。关闭后不再接受请求，客户端从本机当前会话读取连接信息。查询结果仅在客户端内存中计算差量，详见[使用指南](使用指南.md)。
 
+## Windows 的输入权限和桌面切换
+
+[Windows 的输入完整性限制](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)可能使普通应用无法操作管理员窗口。接收端检查首次移动的实际位置，长会话定期复查。遇阻时收回当前设备的输入，短暂阻止同一次推边造成的连续重试。保留其他设备、配对和传输。恢复后不重放旧输入。
+
+[Mouse Without Borders](https://learn.microsoft.com/en-us/windows/powertoys/mouse-without-borders)提供系统服务模式。屏间选择本次授权的独立键鼠进程，普通启动无管理员权限。桌面切换通知及首次落点检查只允许当前用户的 Default 桌面。系统确认框、登录桌面和其他用户的窗口不在授权范围内。见[安全边界](../SECURITY.md)。
+
+跨屏后仅对浅落点保留短暂的方向判断。沿新方向持续移动可立即返回。点击、按键、滚动和本机显示器内部切换会结束本次判断。Mac 回位后还会核对绝对坐标与鼠标实际位移，避免旧坐标重新触发边缘。
+
 ## 输入、唤醒和退出
 
 - 参照 Input Leap 的[按键释放顺序](https://github.com/input-leap/input-leap/blob/master/src/lib/server/Server.cpp#L1628-L1647)和[独立鼠标按键事件](https://github.com/input-leap/input-leap/blob/master/src/lib/platform/OSXScreen.mm#L476-L541)，单击不额外合成同坐标的移动。屏间的按钮消息仍携带绝对坐标，以便在移动包丢失时校准。随后的移动携带最近按键序号，用于处理跨通道乱序。
@@ -52,7 +60,7 @@ Rust 核心在 `core/src`。桌面与 Android 共用显示器几何、角色、�
 - 息屏期间禁止原生输入，保留已有的非守护服务绑定。原因在于 [Shizuku 创建用户服务时需要联系管理器](https://github.com/RikkaApps/Shizuku/blob/master/starter/src/main/java/moe/shizuku/starter/ServiceStarter.java#L82-L110)，而[三星可能限制后台应用](https://developer.samsung.com/mobile/app-management.html)。`PointerSession` 只为同一长期来源保留连接，休眠期间不创建工作进程。亮屏后允许短暂等待重连，超时、撤权、暂停和退出均清理。恢复输入时核对权限与 Binder 状态，不启动管理器窗口。
 - Android 更新只恢复上一次实际运行的长期共享。使用系统发送的 `MY_PACKAGE_REPLACED`，保留主动退出，不启动前台页面。系统对后台启动仍有[前台服务限制](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start)。
 - Android 前台服务负责会话。息屏后停止低延迟 Wi-Fi 请求，根据用户的保持连接选项与会话状态管理限时唤醒锁。主动放弃连接、断线或暂停时释放。[Android 唤醒锁指引](https://developer.android.com/develop/background-work/background-tasks/awake/wakelock/best-practices)。可选蓝牙系统关联和悬浮控制都不能替代原有配对，也无法保证系统永远不冻结应用。
-- 当长期配对的 Windows 作为当前键鼠来源，Android 在允许保持连接和碰边唤醒时，通过[系统 NSD](https://developer.android.com/develop/connectivity/wifi/use-nsd) 订阅本次息屏的临时标记。Windows 断连后碰边，复用现有 mDNS 服务发布约 3 秒的通知。应用只以匹配的通知请求恢复已有连接，忽略公告里的地址，不从中执行任何操作。在 7 秒内重新验证配对身份、当前屏幕排列、息屏标记和碰边意图均有效后才能请求点亮。冻结期间系统是否投递回调取决于设备与网络，超时后给出电源键提示。
+- 当长期配对的 Windows 或 Mac 作为当前键鼠来源，Android 在允许保持连接和碰边唤醒时，通过[系统 NSD](https://developer.android.com/develop/connectivity/wifi/use-nsd) 订阅本次息屏的临时标记。电脑断连后碰边，复用现有 mDNS 服务发布约 3 秒的通知。应用只以匹配的通知请求恢复已有连接，忽略公告里的地址，不从中执行任何操作。在 7 秒内重新验证配对身份、当前屏幕排列、息屏标记和碰边意图均有效后才能请求点亮。冻结期间系统是否投递回调取决于设备与网络，超时后给出电源键提示。
 - 运行时，局域网发现会在当前网络发布设备显示名、系统类别、服务端口和随机生成的设备身份标识。公开包只含合成场景，不包含已经配对的设备、用户输入、文件历史或个人鼠标方案。仅在可信局域网启用共享。
 
 - Android 通过 [Activity.setTurnScreenOn](https://developer.android.com/reference/android/app/Activity#setTurnScreenOn(boolean)) 点亮屏幕。仅指定 Windows 可在亮屏锁定时手动移动指针和操作左键。使用公开的无障碍手势接口，每次派发检查系统锁屏、屏幕和会话状态，不调用原生鼠标服务，不自动提交验证。
@@ -114,7 +122,7 @@ python3 scripts/package.py --mac-source-only
 新版本要递增 Android 的 versionCode、Windows 的 FileVersion 末位、Mac 主应用和访达扩展的 CFBundleVersion。确认平台包和源码包均已生成，在发布机上用独立的更新签名密钥生成清单。该密钥应只允许当前用户读取，保存在源码目录之外。示例使用与客户端内置公钥匹配的密钥路径。
 
 ```sh
-python3 scripts/sign-preview.py v0.3.5-preview.4 '改善桌面穿屏，增加 Windows 登录自启和 Mac 拇指托手势。' --key "$SCREENWEAVE_UPDATE_KEY"
+python3 scripts/sign-preview.py v0.3.5-preview.5 '改善多屏交界处回弹，增加 Windows 管理员窗口授权。' --key "$SCREENWEAVE_UPDATE_KEY"
 ```
 
 将生成的 `updates/preview.json` 提交到主分支。它包含源码包的哈希，故不放进该源码压缩包。预览附件包括两份 Windows 包、两份安卓包、`ScreenWeave-Source.zip` 和只覆盖这五项的 `SHA256SUMS.txt`。确认发布附件和签名清单一致，任何文件重建后都要重新校验和签名。密钥、用户配置、设备身份与本地构建目录均不得上传。

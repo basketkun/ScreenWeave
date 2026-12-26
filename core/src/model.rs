@@ -226,6 +226,9 @@ pub struct Info {
     pub wake_display: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub wake_hint: String,
+    // A short-lived denial on this peer only. No window name or title.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pointer_blocked: bool,
     pub control: bool,
     pub halted: bool,
     pub clipboard: bool,
@@ -269,6 +272,9 @@ pub struct Offer {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Input {
+    // Missing on older peers and deliberately absent for device shortcuts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edge_entry: bool,
     // Older peers and generated shortcut chords never opt into secure typing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub manual_key: bool,

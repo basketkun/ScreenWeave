@@ -147,7 +147,7 @@ mac_step = ('本次预览提供 macOS 源码。解压 ScreenWeave-Source.zip 后
 
 ## 选好要安装的文件
 
-- **Windows x64**　安装包和便携包均自带 .NET，无需单独下载安装。推荐运行 ScreenWeave-Setup.exe，按需选择开机自启。之后也能在「键盘与鼠标」里更改。使用便携版时，将 ZIP 完整解压到新目录，再打开 ScreenWeave.Desktop.exe。
+- **Windows x64**　安装包和便携包均自带 .NET，无需单独下载安装。推荐运行 ScreenWeave-Setup.exe，按需选择开机自启。之后也能在「键盘与鼠标」里更改。使用便携版时，将 ZIP 完整解压到新目录，再打开 ScreenWeave.Desktop.exe。需要操作管理员应用时，在屏间首页点「本次允许」。系统确认框仍由你在 Windows 本机处理。
 - **Android 9+ · ARM64**　安装 ScreenWeave-Android-arm64.apk。首次打开点「去开启无障碍」，在系统里开启「屏间 · 共享键鼠」，返回后开始配对。让鼠标移到安卓，点选普通文本框后直接打字。更新时若系统提示签名冲突，请保留原应用与配对信息。
 - **Android TV 7+ · 32 位和 64 位 ARM**　安装 ScreenWeave-Android-TV.apk。用遥控器按确定开启无障碍，返回电视上的屏间，在电脑输入电视显示的四位码。
 - **Apple Silicon Mac · macOS 14+**　{mac_step}
