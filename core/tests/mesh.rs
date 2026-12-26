@@ -2685,22 +2685,45 @@ fn busy_local_click_cannot_permanently_block_both_desktop_edges() {
     w.live(1);
     m.live(1);
     for code in 1..=5 {
-        assert!(!w.input(1, 0., 0., 0., 0., code, true));
-        let lock = w.engine.state.lock();
+        // A hook can legitimately miss a second callback if the state is
+        // still busy. The first *processed* motion must reconcile the local
+        // button and route it in the same call, with no extra push.
+        let first_motion = |held: bool| {
+            let start = Instant::now();
+            loop {
+                let crossed = w.input(0, 639., 133., 7., 0., 0, false);
+                let current = w.engine.state.lock().router.buttons.contains(&code);
+                if crossed || current == held {
+                    assert_eq!(current, held, "button state for {code}");
+                    assert_eq!(crossed, !held, "first processed motion for {code}");
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(1),
+                    "stuck button {code}"
+                );
+                thread::yield_now();
+            }
+        };
+        let mut lock = w.engine.state.lock();
+        assert!(!lock.button(code, true));
+        assert!(lock.router.buttons.contains(&code));
         assert!(!w.input(1, 0., 0., 0., 0., code, false));
+        assert!(!w.input(0, 639., 133., 7., 0., 0, false));
+        assert!(lock.router.buttons.contains(&code));
         drop(lock);
-        assert!(
-            w.input(0, 639., 133., 7., 0., 0, false),
-            "lost up for {code}"
-        );
+        first_motion(false);
         m.event("motion");
         w.cmd(json!({"op":"release"}));
         // When the DOWN was missed instead, do not split a physical drag.
         let lock = w.engine.state.lock();
+        assert!(!lock.router.buttons.contains(&code));
         assert!(!w.input(1, 0., 0., 0., 0., code, true));
-        drop(lock);
         assert!(!w.input(0, 639., 133., 7., 0., 0, false));
+        drop(lock);
+        first_motion(true);
         assert!(!w.input(1, 0., 0., 0., 0., code, false));
+        w.cmd(json!({"op":"release"}));
     }
 }
 
@@ -3531,7 +3554,10 @@ fn switch_latency_last_position_does_not_wait_for_housekeeping() {
     m.play();
     m.live(1);
     a.live(1);
-    assert!(m.input(0, 639., 200., 15., 0., 0, false));
+    // Set up the route under the lock. The 4 ms hook deadline can expire
+    // on a busy runner before this test has even started its measurements.
+    // The five timed deltas below still use the real input and tail timer.
+    assert!(m.engine.state.lock().motion(639., 200., 15., 0.));
     let mut x = a.event("motion")["x"].as_f64().unwrap();
     m.wait("entered tablet", |_| {
         m.engine.state.lock().router.pending.is_none()

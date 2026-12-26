@@ -501,6 +501,61 @@ do {
   }
   print("PASS live and queued cursor origins after a Windows return")
 
+  // Following the bottom-edge return, a real inward move can be delivered
+  // before the relative report of the warp. That report has a fresh stamp.
+  // Preserve an intentional flick straight back after rejecting the echo.
+  for mixed in [false,true] {
+    enterAtTop()
+    check(sampleMotion(600,403,0,78) && !state(source).b("remote"), "bottom edge return before late echo")
+    expectReturn(8)
+    check(!sampleMotion(600,14,0,6,stamp:DispatchTime.now().uptimeNanoseconds),
+          "first inward motion immediately after landing")
+    _ = sampleMotion(600,mixed ? 19 : 14,0,mixed ? -390 : -395,stamp:DispatchTime.now().uptimeNanoseconds)
+    check(!state(source).b("remote"), "late warp following real inward motion must not re-enter Windows")
+    check(sampleMotion(600,0,0,-53,stamp:DispatchTime.now().uptimeNanoseconds) && state(source).b("remote"),
+          "deliberate top-edge push remains available after delayed echo")
+    sender.capture(true)
+    check(!deliver("motion").isEmpty, "reversal after delayed echo reached Windows")
+    check(sampleMotion(600,420,0,mixed ? 40 : 45) && !state(source).b("remote"), "fresh bottom crossing returns")
+    expectReturn(6)
+    sender.release()
+    receiver.release()
+  }
+  print("PASS delayed Mac warp after local motion, real rapid reversal remains available")
+
+  // Shallow returns land just inside the shared edge. A
+  // queued report can include that location after an inward sample.
+  for initialY in [1,2,8] {
+    for path in 0..<3 {
+      enterAtTop()
+      let y = CGFloat(initialY)
+      check(sampleMotion(600,403,0,Int64(70+initialY)) && !state(source).b("remote"),
+            "return to top row")
+      expectReturn(Double(initialY))
+      let jump = Int64(initialY - 403)
+      if path == 0 {
+        _ = sampleMotion(600,y,0,jump,stamp:DispatchTime.now().uptimeNanoseconds)
+      } else {
+        _ = sampleMotion(600,y+6,0,6,stamp:DispatchTime.now().uptimeNanoseconds)
+      }
+      if path == 2 {
+        _ = sampleMotion(600,y+6,0,jump,stamp:DispatchTime.now().uptimeNanoseconds)
+      } else {
+        _ = sampleMotion(600,y,0,jump,stamp:DispatchTime.now().uptimeNanoseconds)
+      }
+      check(!state(source).b("remote"), "stale or repeated top-edge correction row \(initialY) path \(path)")
+      check(!sampleMotion(600,24,0,18), "inward motion after repeated correction")
+      check(sampleMotion(600,0,0,-65) && state(source).b("remote"), "intentional reverse after repeated correction")
+      sender.capture(true)
+      check(!deliver("motion").isEmpty, "intentional reverse reached Windows")
+      check(sampleMotion(600,403,0,48) && !state(source).b("remote"), "return after repeated correction")
+      expectReturn(7)
+      sender.release()
+      receiver.release()
+    }
+  }
+  print("PASS shallow returns, repeated or out-of-order warp without blocking a reverse")
+
   enterAtTop()
   clear()
   func dragReport(_ type: CGEventType, _ y: CGFloat, _ dy: Int64) -> Bool {
@@ -1182,7 +1237,7 @@ let beforeProbe = keychainInteraction()
 for expected in [errSecSuccess, errSecInteractionNotAllowed, errSecItemNotFound, errSecAuthFailed, errSecDecode] {
   var queried = 0
   do {
-    let sample = try Native.existingIdentityForUpdate { query, output in
+    let sample = try PairingItem.read(interactive:false) { query, output in
       queried += 1
       let fields = query as NSDictionary
       let context = fields[kSecUseAuthenticationContext] as? LAContext
@@ -1191,7 +1246,7 @@ for expected in [errSecSuccess, errSecInteractionNotAllowed, errSecItemNotFound,
       if expected == errSecSuccess { output?.pointee = Data("test-only".utf8) as CFData }
       return expected == errSecDecode ? errSecSuccess : expected
     }
-    check(expected == errSecSuccess && sample == "test-only", "existing identity only")
+    check(expected == errSecSuccess && sample == Data("test-only".utf8), "existing identity only")
   } catch {
     check(expected != errSecSuccess && (error as NSError).code == Int(expected), "defer update on lookup failure")
   }
@@ -1201,7 +1256,7 @@ print("PASS noninteractive update identity read, denied, missing, malformed, and
 for expected in [errSecSuccess, errSecUserCanceled, errSecItemNotFound, errSecDecode] {
   var calls = 0
   do {
-    try Native.confirmExistingIdentity { q, output in
+    _ = try PairingItem.read(interactive:true) { q, output in
       calls += 1
       let query = q as NSDictionary
       check(query[kSecReturnData] as? Bool == true && query[kSecValueData] == nil, "consent only looks up an existing item")
@@ -1215,6 +1270,31 @@ for expected in [errSecSuccess, errSecUserCanceled, errSecItemNotFound, errSecDe
   check(calls == 1, "one consent request")
 }
 print("PASS explicit upgrade consent is read-only and cannot recreate a missing identity")
+
+for mode in [Native.IdentityMode.update,.launch] {
+  for exists in [true,false] {
+    for status in [errSecSuccess,errSecItemNotFound,errSecAuthFailed,errSecUserCanceled,
+                   errSecInteractionNotAllowed,errSecNotAvailable,errSecDecode] {
+      var reads=0,generated=0,writes=0
+      let create = mode == .launch && !exists && status == errSecItemNotFound
+      do {
+        let result = try Native.resolveIdentity(mode,hasProfile:exists,read:{
+          reads += 1
+          if status != errSecSuccess { throw NSError(domain:NSOSStatusErrorDomain,code:Int(status)) }
+          return "old"
+        },make:{ generated += 1; return "fresh" },create:{ _ in writes += 1 })
+        check(result == (create ? "fresh" : "old") && (create || status == errSecSuccess),
+              "successful identity lookup must reuse the old identity")
+      } catch {
+        check(!create && status != errSecSuccess && (error as NSError).code == Int(status),
+              "access failure is distinct from first run")
+      }
+      check(reads == 1 && generated == (create ? 1 : 0) && writes == generated,
+            "no repeated lookup and no regeneration on an update or existing profile")
+    }
+  }
+}
+print("PASS 28 fresh, existing and update pairing scenarios, no renewal on denial or profile loss")
 
 
 // No filtering mouse tap on a receiver, even while Finder has an offer.

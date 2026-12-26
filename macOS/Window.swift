@@ -43,7 +43,14 @@ struct WindowView: View {
                 }
               }
               if !store.startProblem.isEmpty {
-                Text(store.startProblem).foregroundStyle(.red).textSelection(.enabled)
+                if store.confirmPairing {
+                  Setting("恢复设备连接", "key.fill", .orange, store.startProblem) {
+                    Button(store.checkingPairing ? "等待确认…" : "允许读取配对", action: store.allowExistingPairing)
+                      .disabled(store.checkingPairing)
+                  }
+                } else {
+                  Text(store.startProblem).foregroundStyle(.red).textSelection(.enabled)
+                }
               }
               switch store.section {
               case .screens: Screens(store: store, confirm: $store.confirmReset)

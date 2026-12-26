@@ -136,7 +136,7 @@ python3 scripts/package.py --mac-source-only
 发布时只递增有改动的平台构建号。Android 使用 versionCode，Windows 使用 FileVersion 末位，Mac 使用主应用的 CFBundleVersion。访达扩展在构建时继承主应用的版本号和构建号。确认平台包和源码包均已生成，在发布机上用独立的更新签名密钥生成清单。该密钥应只允许当前用户读取，保存在源码目录之外。示例使用与客户端内置公钥匹配的密钥路径。
 
 ```sh
-python3 scripts/sign-preview.py v0.3.5-preview.9 'Windows 修复点击管理员窗口时指针跳回来源设备的问题。系统确认框仍由本机操作。' --key "$SCREENWEAVE_UPDATE_KEY"
+python3 scripts/sign-preview.py v0.3.5-preview.10 'Mac 修复从 Windows 返回时的边缘回弹，普通更新可沿用配对组件的钥匙串许可。' --key "$SCREENWEAVE_UPDATE_KEY"
 ```
 
 将生成的 `updates/preview.json` 提交到主分支。它包含源码包的哈希，故不放进该源码压缩包。预览附件包括两份 Windows 包、两份安卓包、`ScreenWeave-Source.zip` 和只覆盖这五项的 `SHA256SUMS.txt`。确认发布附件和签名清单一致，任何文件重建后都要重新校验和签名。密钥、用户配置、设备身份与本地构建目录均不得上传。
@@ -155,6 +155,10 @@ Mac 端的系统位移和边缘回位处理参考 [Input Leap 的指针移动实
 ### 本机固定安装
 
 个人 Mac 可把专用代码签名证书的 40 位指纹单独写入 `~/Library/Application Support/ScreenWeave/Signing/identity.sha1`。只写证书指纹，私钥留在登录钥匙串。运行 `bash scripts/build-mac.sh --local` 后，同签名原位更新使用 `python3 scripts/install-mac-local.py --activate`。首次安装可在没有运行实例时省略 `--activate`。本机构建只写入 `.build/local-signed`，不会生成对外发布包。
+
+从构建 32 开始，`scripts/build-pairing.sh` 在主应用签名前生成私有 XPC 服务 `local.screenweave.mac.pairing`。如果上一安装的主程序和组件均通过同证书检查，且组件源文件和配置摘要一致，构建会原样复用该组件。组件版本独立于主程序，避免指针或界面改动使钥匙串的访问者发生变化。发布构建可用 `MAC_PREVIOUS_APP` 指定可信的上一版。不要在外层签名时用 `--deep` 重新签入内层组件。
+
+两端在恢复连接前设置[签名要求](https://developer.apple.com/documentation/foundation/nsxpcconnection/setcodesigningrequirement%28_%3A%29)。组件以 `JoinExistingSession` 加入调用者的登录会话，并核对用户及审计会话。独立会话可能无法显示登录钥匙串的交互窗口。参见 [Apple 的 XPC 服务配置](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingXPCServices.html)。运行 `bash scripts/test-pairing-mac.sh --local` 可用临时钥匙串检查换版、拒绝不匹配的应用及回滚。
 
 空闲更新先用 LaunchServices 在独立候选进程中运行 `--permissions-status --update-preflight`。它检查输入权限，并以禁止交互的方式只读现有配对身份。只返回是否可用及失败状态码。无权限、钥匙串需要确认、旧包缺少预检结果或超时都会保留原会话。启动时再做一次无交互读取，失败时等候新进程退出后还原旧包。普通的 `--permissions-status` 不访问钥匙串。登录钥匙串兼容分支只在这次读取期间关闭进程的交互，退出读取时恢复。参见 [Apple 的 Mac 钥匙串说明](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains) 和 [LAContext](https://developer.apple.com/documentation/localauthentication/lacontext/interactionnotallowed)。
 

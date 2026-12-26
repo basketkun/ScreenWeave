@@ -75,7 +75,7 @@ def check_access(app, *, confirm_identity=False):
     denied = 'identity_status=-25293' in status or 'identity_status=-25308' in status
     if not (confirm_identity and denied and 'identity_ready=false' in status):
         raise ValueError('新版尚不能在后台读取原配对身份，已保留当前共享')
-    print('请在 macOS 窗口核对「屏间」读取原配对身份。要让新版重启后仍能连接，可选「始终允许」。取消将保留当前版本。', flush=True)
+    print('请核对 macOS 窗口中的「屏间配对」和原配对身份。选「始终允许」后，沿用同一组件的更新可继续读取。取消将保留当前版本。', flush=True)
     if 'identity_confirmed=true' not in candidate_report(app, '--confirm-existing-identity', timeout=180):
         raise ValueError('未确认读取旧配对，已保留当前共享')
     # An allow-once decision can expire when this candidate exits. Check two

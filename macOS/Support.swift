@@ -1,7 +1,6 @@
 import AppKit
 import CoreGraphics
 import Foundation
-import LocalAuthentication
 import Security
 import SwiftUI
 
@@ -31,80 +30,29 @@ enum Native {
     }
     return String(decoding: data, as: UTF8.self).withCString { decode(sw_call(h, $0)) }
   }
-  // A normal, user-initiated first launch may create an identity. A background
-  // update can only reuse one that the candidate already has permission to read.
+  // Repeat launches and updates are silent. Only a fresh profile may
+  // create a device identity, and only the user's own action may show UI.
   enum IdentityMode { case launch, update }
-  private static var identityQuery: J {
-    [
-      kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: "local",
-      kSecAttrService as String: "local.screenweave.identity.v1",
-      kSecAttrSynchronizable as String: false,
-    ]
-  }
   static func identity(_ mode: IdentityMode = .launch) throws -> String {
-    if mode == .update { return try existingIdentityForUpdate() }
-    let q = identityQuery
-    var result: CFTypeRef?
-    var get = q
-    get[kSecReturnData as String] = true
-    let status = SecItemCopyMatching(get as CFDictionary, &result)
-    if status == errSecSuccess, let data = result as? Data,
-      let value = String(data: data, encoding: .utf8), !value.isEmpty
-    {
-      return value
-    }
-    guard status == errSecItemNotFound else {
-      throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
-    }
-    let id = send(0, ["op": "identity"]).s("identity")
-    guard !id.isEmpty else { throw NSError(domain: "ScreenWeave", code: 1) }
-    var set = q
-    set[kSecValueData as String] = Data(id.utf8)
-    set[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-    let added = SecItemAdd(set as CFDictionary, nil)
-    guard added == errSecSuccess else {
-      throw NSError(domain: NSOSStatusErrorDomain, code: Int(added))
-    }
-    return id
+    try resolveIdentity(mode, hasProfile: FileManager.default.fileExists(
+      atPath:dataFolder().appendingPathComponent("desk-v1.json").path),
+      read:{ try PairingClient.read() },
+      make:{ send(0, ["op":"identity"]).s("identity") },
+      create:PairingClient.create)
   }
-  // Called only on an explicit user-authorized upgrade. A missing record is
-  // never replaced and neither the value nor its metadata leaves this process.
-  static func confirmExistingIdentity(
-    lookup: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching
-  ) throws {
-    var get = identityQuery
-    get[kSecReturnData as String] = true
-    var result: CFTypeRef?
-    let status = lookup(get as CFDictionary, &result)
-    guard status == errSecSuccess, let data = result as? Data,
-          let value = String(data: data, encoding: .utf8), !value.isEmpty else {
-      throw NSError(domain: NSOSStatusErrorDomain, code: Int(status == errSecSuccess ? errSecDecode : status))
+  static func resolveIdentity(_ mode: IdentityMode, hasProfile: Bool, read: () throws -> String,
+                              make: () -> String, create: (String) throws -> Void) throws -> String {
+    do { return try read() }
+    catch let e as NSError where e.domain == NSOSStatusErrorDomain &&
+        e.code == Int(errSecItemNotFound) && mode == .launch && !hasProfile {
+      let id = make()
+      guard !id.isEmpty else { throw NSError(domain:NSOSStatusErrorDomain,code:Int(errSecDecode)) }
+      try create(id)
+      return id
     }
   }
-  static func existingIdentityForUpdate(
-    lookup: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching
-  ) throws -> String {
-    // The original macOS app stored its identity in the file-based login
-    // keychain. Its ACL prompt can go through SecurityAgent independently of
-    // LAContext. Limit the legacy guard to this pre-network startup read.
-    var prior: DarwinBoolean = true
-    guard SecKeychainGetUserInteractionAllowed(&prior) == errSecSuccess,
-      SecKeychainSetUserInteractionAllowed(false) == errSecSuccess
-    else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecInteractionNotAllowed)) }
-    defer { _ = SecKeychainSetUserInteractionAllowed(prior.boolValue) }
-    let context = LAContext()
-    context.interactionNotAllowed = true
-    var get = identityQuery
-    get[kSecUseAuthenticationContext as String] = context
-    get[kSecReturnData as String] = true
-    var result: CFTypeRef?
-    let status = lookup(get as CFDictionary, &result)
-    guard status == errSecSuccess, let data = result as? Data,
-      let value = String(data: data, encoding: .utf8), !value.isEmpty
-    else {
-      throw NSError(domain: NSOSStatusErrorDomain, code: Int(status == errSecSuccess ? errSecDecode : status))
-    }
-    return value
+  static func confirmExistingIdentity() throws {
+    _ = try PairingClient.read(interactive:true)
   }
   static func dataFolder() -> URL {
     FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]

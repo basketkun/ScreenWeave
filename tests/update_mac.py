@@ -1,6 +1,7 @@
 """No live app, keychain item, profile or network is touched by these tests."""
 import importlib.util
 from pathlib import Path
+import plistlib
 import subprocess
 import unittest
 import tempfile
@@ -13,6 +14,19 @@ spec.loader.exec_module(installer)
 
 
 class UpdateTests(unittest.TestCase):
+    def test_pairing_service_shares_login_session_and_keeps_its_own_identifier(self):
+        # The default XPC audit session cannot show a login-keychain prompt.
+        # Test the shipping plist even on CI runners without a GUI or certificate.
+        mac = script.parents[1] / 'macOS'
+        host = plistlib.loads((mac / 'Info.plist').read_bytes())
+        helper = plistlib.loads((mac / 'Pairing/Info.plist').read_bytes())
+        self.assertEqual(helper['CFBundleIdentifier'], host['CFBundleIdentifier'] + '.pairing')
+        self.assertEqual(helper['CFBundleIdentifier'], 'local.screenweave.mac.pairing')
+        self.assertEqual(helper['CFBundleExecutable'], 'ScreenWeavePairing')
+        self.assertEqual(helper['CFBundlePackageType'], 'XPC!')
+        self.assertEqual(helper['XPCService']['ServiceType'], 'Application')
+        self.assertIs(helper['XPCService'].get('JoinExistingSession'), True)
+
     def preflight(self, output, *, accepted=False):
         candidate = Path('candidate.app')
         calls = []

@@ -28,7 +28,7 @@ swiftc -file-prefix-map "$PWD=screenweave" -debug-prefix-map "$HOME=/build/user"
   macOS/FileMenu.swift macOS/FinderChannel.swift macOS/FinderExtension/FinderSync.swift -o "$bin"
 xcrun strip -S -x "$bin"
 codesign --force --sign "$identity" --timestamp=none --entitlements "$stage/finder.entitlements" "$ext"
-codesign --force --sign "$identity" --timestamp=none --entitlements "$stage/host.entitlements" "$app"
+codesign --force --sign "$identity" --timestamp=none --options runtime --entitlements "$stage/host.entitlements" "$app"
 codesign --verify --strict --deep "$ext"
 if [[ "$identity" == - ]];then
   python3 - "$app" <<'PYTEST'

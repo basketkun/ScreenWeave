@@ -163,6 +163,11 @@ macOS/Input.swift
 macOS/Keys.swift
 macOS/LinkViews.swift
 macOS/MasterGesture.swift
+macOS/Pairing.swift
+macOS/Pairing/Info.plist
+macOS/Pairing/Item.swift
+macOS/Pairing/main.swift
+macOS/PairingClient.swift
 macOS/PointerMotion.swift
 macOS/SoftwareUpdates.swift
 macOS/Store.swift
@@ -174,6 +179,7 @@ scripts/build-Android.ps1
 scripts/build-Windows.ps1
 scripts/build-finder.sh
 scripts/build-mac.sh
+scripts/build-pairing.sh
 scripts/check-mac-update.sh
 scripts/check-public.py
 scripts/env.sh
@@ -195,6 +201,7 @@ scripts/test-idle-mac.sh
 scripts/test-idle-win.ps1
 scripts/test-idle-win.sh
 scripts/test-input-mac.sh
+scripts/test-pairing-mac.sh
 scripts/test-update-win.ps1
 scripts/update-windows-local.ps1
 tests/activation_win.py
@@ -218,6 +225,8 @@ tests/input-mac/main.swift
 tests/input-win/Activation.cs
 tests/mac_windows.py
 tests/package_preview.py
+tests/pairing-mac/Fixture.swift
+tests/pairing-mac/main.swift
 tests/update_mac.py
 tests/peer.py
 tests/update-win/UpdateSmoke.cs

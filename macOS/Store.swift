@@ -1,4 +1,5 @@
 import AppKit
+import Security
 import SwiftUI
 
 enum SectionID: String, CaseIterable, Identifiable {
@@ -91,6 +92,8 @@ final class Store: ObservableObject {
   }
   var accessAction: String { needsReopen ? "重新打开屏间" : "允许键鼠" }
   @Published var startProblem = ""
+  @Published var confirmPairing = false
+  @Published var checkingPairing = false
   @Published var keyboardProtected = false
   let power = DeskPower()
   let bluetooth = BluetoothLink()
@@ -188,7 +191,25 @@ final class Store: ObservableObject {
       if self?.generation == g { self?.toast = "" }
     }
   }
+  // Reopening the same profile, logging in, or updating never prompts by itself.
+  // The retry is always read-only, even if the user removes the item meanwhile.
+  func allowExistingPairing() {
+    guard handle == 0, confirmPairing, !checkingPairing, !blocked, !powerSuspended else { return }
+    checkingPairing = true
+    DispatchQueue.global(qos:.userInitiated).async { [weak self] in
+      let allowed = (try? Native.confirmExistingIdentity()) != nil
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.checkingPairing = false
+        guard allowed, self.handle == 0 else { return }
+        self.start(identityMode:.update)
+      }
+    }
+  }
   func start(identityMode: Native.IdentityMode = .launch) {
+    guard handle == 0 else { return }
+    confirmPairing = false
+    startProblem = ""
     do {
       let key = try Native.identity(identityMode)
       // The Keychain prompt may have been open while the user granted access.
@@ -233,7 +254,18 @@ final class Store: ObservableObject {
           }
         }
       }
-    } catch { startProblem = "无法打开钥匙串中的设备身份。\(error.localizedDescription)" }
+    } catch {
+      let failure = error as NSError
+      confirmPairing = failure.domain == NSOSStatusErrorDomain &&
+        [Int(errSecAuthFailed),Int(errSecInteractionNotAllowed)].contains(failure.code)
+      if confirmPairing {
+        startProblem = "配对仍保存在这台 Mac 的钥匙串中。请允许「屏间配对」读取，恢复与原设备的连接。"
+      } else if failure.domain == NSOSStatusErrorDomain && failure.code == Int(errSecItemNotFound) {
+        startProblem = "未找到这台 Mac 的原配对身份。已保留设备设置，请检查登录钥匙串。"
+      } else {
+        startProblem = "暂时无法读取配对。已保留设备设置，请检查登录钥匙串和应用签名。"
+      }
+    }
   }
   private func configureInputSafety() {
     input.permissionLost = { [weak self] in

@@ -204,7 +204,7 @@ final class Desktop: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDe
     }
     store.onReopen = { [weak self] in self?.reopen() }
     let updating = args.contains("--updated")
-    store.start(identityMode: updating ? .update : .launch)
+    store.start(identityMode: updating || args.contains("--background") ? .update : .launch)
     // An update or login can start while the privacy pane is already open.
     // No activation notification will be sent in that case.
     if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.systempreferences",

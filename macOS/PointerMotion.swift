@@ -4,14 +4,18 @@ import CoreGraphics
 // later movement. The timestamp and displacement are independent signals.
 struct PointerWarp {
   private let stamp: UInt64
-  private var offset: CGVector?
-  private var queuedOffset: CGVector?
+  private let offset: CGVector?
+  private let queuedOffset: CGVector?
+  private let landing: CGPoint
+  private var moved = false
+  private var consumed = false
 
   init(from old: CGPoint?, queued: CGPoint? = nil, to point: CGPoint, stamp: UInt64) {
     self.stamp = stamp
+    landing = point
     func distance(_ p: CGPoint) -> CGVector { CGVector(dx:point.x - p.x, dy:point.y - p.y) }
     offset = old.map(distance)
-    if queued != old { queuedOffset = queued.map(distance) }
+    queuedOffset = queued == old ? nil : queued.map(distance)
   }
 
   func expired(_ now: UInt64) -> Bool { now &- stamp > 120_000_000 }
@@ -25,6 +29,15 @@ struct PointerWarp {
   // A normal first flick, including one clipped to an edge, passes through.
   mutating func compensate(_ delta: CGVector, at p: CGPoint, from last: CGPoint) -> CGVector {
     guard delta != .zero, offset != nil || queuedOffset != nil else { return delta }
+    // A coalesced event and a later event can report the same warp.
+    // Match the complete known vector at a stationary or stale landing.
+    // A real reverse carries a changed location or a different displacement.
+    if (p == last || p == landing), (delta == offset || delta == queuedOffset),
+       max(abs(delta.dx),abs(delta.dy)) >= 4 {
+      consumed = true
+      return .zero
+    }
+    guard !consumed else { return delta }
     let ax = p.x - last.x, ay = p.y - last.y
     // The terminating event may still be in the session tap when the
     // WindowServer reports a different position. Compare both real origins
@@ -36,10 +49,16 @@ struct PointerWarp {
       let other = adjusted(delta, queuedOffset, ax, ay)
       if distance(other) < distance(best) { best = other }
     }
-    if best != delta || abs(ax) > 1 || abs(ay) > 1 {
-      offset = nil
-      queuedOffset = nil
+    // A real inward movement can precede the warp report. Keep the two
+    // original distances until one is consumed or this warp expires. After
+    // real movement, trust a matching outward sweep even when macOS clips it
+    // to the edge. Only remove an echo contradicted by the actual movement.
+    if moved {
+      if ax * delta.dx > 0 { best.dx = delta.dx }
+      if ay * delta.dy > 0 { best.dy = delta.dy }
     }
+    if best != delta { consumed = true }
+    else if abs(ax) > 1 || abs(ay) > 1 { moved = true }
     return best
   }
 

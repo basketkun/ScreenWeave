@@ -38,11 +38,15 @@ fi
 if [[ -f .build/AppIcon.icns ]];then cp .build/AppIcon.icns "$app/Contents/Resources/";fi
 swiftc -file-prefix-map "$PWD=screenweave" -debug-prefix-map "$HOME=/build/user" -swift-version 5 -target arm64-apple-macosx14.0 -O -whole-module-optimization -module-name ScreenWeave -import-objc-header core/include/screenweave.h macOS/*.swift "${CARGO_TARGET_DIR:-target}/aarch64-apple-darwin/release/libscreenweave.a" -framework AppKit -framework Security -framework SystemConfiguration -framework CoreFoundation -framework CoreGraphics -framework Carbon -framework IOBluetooth -framework Network -framework IOKit -o "$app/Contents/MacOS/ScreenWeave"
 xcrun strip -S -x "$app/Contents/MacOS/ScreenWeave"
-codesign --force --sign "$identity" --timestamp=none "$app"
+previous="${MAC_PREVIOUS_APP:-$out/屏间.app}"
+if [[ "${1:-}" == --local && -z "${MAC_PREVIOUS_APP:-}" && -d "$HOME/Applications/屏间.app" ]]; then
+  previous="$HOME/Applications/屏间.app"
+fi
+bash scripts/build-pairing.sh "$app" "$identity" "$previous"
+codesign --force --sign "$identity" --timestamp=none --options runtime "$app"
 bash scripts/build-finder.sh "$app" "$identity" "$stage"
 codesign --verify --strict --deep "$app"
 if [[ "$identity" != - ]]; then
-  previous="${MAC_PREVIOUS_APP:-$out/屏间.app}"
   if [[ -e "$previous" || -n "${MAC_PREVIOUS_APP:-}" ]]; then
     bash scripts/check-mac-update.sh "$app" "$previous"
   else
