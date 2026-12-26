@@ -41,6 +41,12 @@ Rust 核心在 `core/src`。桌面与 Android 共用显示器几何、角色、�
 
 [Mouse Without Borders](https://learn.microsoft.com/en-us/windows/powertoys/mouse-without-borders)提供系统服务模式。屏间选择本次授权的独立键鼠进程，普通启动无管理员权限。桌面切换通知及首次落点检查只允许当前用户的 Default 桌面。系统确认框、登录桌面和其他用户的窗口不在授权范围内。见[安全边界](../SECURITY.md)。
 
+[Input Leap](https://github.com/input-leap/input-leap/blob/master/src/lib/platform/MSWindowsDesks.cpp#L251-L339) 和 [Deskflow](https://github.com/deskflow/deskflow/blob/master/src/lib/platform/MSWindowsDesks.cpp#L298-L357) 均将鼠标与键盘操作交给当前桌面的固定线程处理。屏间在进入时选定一个发送端，直到释放为止。已有本次授权的长期配对电脑通过同一条有序连接操作同账户的普通与管理员窗口。普通移动连续发送，关键落点、点击、按键及滚轮等待本机处理结果，避免每次移动都阻塞输入线程。写入管道、Windows 接收输入、应用执行操作是三个不同的验证点。
+
+键盘跟随前台。点击和滚动依据 [WindowFromPoint](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-windowfrompoint) 判断，拖动时用 [GUITHREADINFO](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-guithreadinfo) 判断鼠标捕获和窗口移动。发送端以最新请求坐标解析目标，接收端复查实际指针、前台和进程所有者。根据 [WM_MOUSEWHEEL](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-mousewheel) 约定，为需要整格滚动的宿主累积增量，换应用和断开时清空余量。
+
+本地试用版可向 `scripts/update-windows-local.ps1` 额外传入 `-NextLaunch`。它会验证程序和已有快捷方式，将桌面入口和已启用的登录入口移到新版，保留当前进程。没有登录快捷方式时不会新增，也不会变更任务管理器中的禁用状态。用户主动打开桌面入口才会出现换版选择。
+
 跨屏后仅对浅落点保留短暂的方向判断。沿新方向持续移动可立即返回。点击、按键、滚动和本机显示器内部切换会结束本次判断。Mac 回位后还会核对绝对坐标与鼠标实际位移，避免旧坐标重新触发边缘。
 
 ## 输入、唤醒和退出
@@ -122,7 +128,7 @@ python3 scripts/package.py --mac-source-only
 新版本要递增 Android 的 versionCode、Windows 的 FileVersion 末位、Mac 主应用和访达扩展的 CFBundleVersion。确认平台包和源码包均已生成，在发布机上用独立的更新签名密钥生成清单。该密钥应只允许当前用户读取，保存在源码目录之外。示例使用与客户端内置公钥匹配的密钥路径。
 
 ```sh
-python3 scripts/sign-preview.py v0.3.5-preview.5 '改善多屏交界处回弹，增加 Windows 管理员窗口授权。' --key "$SCREENWEAVE_UPDATE_KEY"
+python3 scripts/sign-preview.py v0.3.5-preview.6 '改善跨屏响应、Windows 点击拖动、滚轮与 Command 快捷键。' --key "$SCREENWEAVE_UPDATE_KEY"
 ```
 
 将生成的 `updates/preview.json` 提交到主分支。它包含源码包的哈希，故不放进该源码压缩包。预览附件包括两份 Windows 包、两份安卓包、`ScreenWeave-Source.zip` 和只覆盖这五项的 `SHA256SUMS.txt`。确认发布附件和签名清单一致，任何文件重建后都要重新校验和签名。密钥、用户配置、设备身份与本地构建目录均不得上传。

@@ -41,10 +41,10 @@ sealed partial class DeskWindow : Window {
         bool live=host?.AdminActive==true,waiting=host?.AdminPending==true;
         string title=live?"管理员窗口控制已授权":waiting?"请在 Windows 上确认":blockedHint?
             "管理员窗口挡住了鼠标":"需要控制管理员窗口？";
-        string help=live?"仅本次共享键鼠。退出屏间后自动结束。":waiting?
+        string help=live?"切屏和重连无需再次确认。退出屏间后授权结束。":waiting?
             "确认后再从相邻屏幕移入。取消后仍可操作普通窗口。":blockedHint?
             "已收回键鼠。允许后重新碰边，或切到普通窗口继续。":
-            "普通窗口可直接穿屏。需要时在本机确认，退出屏间即结束。";
+            "普通窗口可直接穿屏。控制管理员窗口只需本次运行确认一次。";
         var actions=Stack(true);
         if(blockedHint&&!live&&!waiting)actions.Children.Add(UI.Button("暂不",()=>{blockedHint=false;RefreshState();},false,true));
         if(!waiting){
@@ -280,7 +280,7 @@ sealed partial class DeskWindow : Window {
             var targets=app.Devices.Where(d=>d.B("online")&&d.S("id")!=source).Select(d=>(d.S("name"),(Action)(()=>app.Group("target",d.S("id")))));
             input.Children.Add(Row("键盘发往","",Menu(app.Map.S("target")==""?"选择设备":app.DeviceName(app.Map.S("target")),targets,app.Leader),border:true));
         }
-        input.Children.Add(Row("适配编辑快捷键","将 Mac 的 Command 键适配为 Windows 的 Ctrl 键",Pref("adapt_keys","快捷键"),"\uE765","#625CD9",true));
+        input.Children.Add(Row("适配编辑快捷键","左 Command 搭配常用编辑键时用 Ctrl。单按打开开始菜单，右 Command 始终是 Win。",Pref("adapt_keys","快捷键"),"\uE765","#625CD9",true));
         stack.Children.Add(Card(input));
         bool login=Program.LoginEnabled;
         stack.Children.Add(Card(Row("开机自启",login&&Program.StartupDisabled?"Windows 已禁用，请在系统的「启动应用」中允许屏间":"登录 Windows 后在托盘运行，不弹出窗口",
@@ -290,7 +290,7 @@ sealed partial class DeskWindow : Window {
         bool available=inputHost?.AdminEnabled??true;
         bool authorized=inputHost?.AdminActive==true;
         bool pending=inputHost?.AdminPending==true;
-        admin.Children.Add(Row("控制管理员窗口",!available?"只控制普通窗口":authorized?"本次已授权 · 退出屏间即结束":pending?"请在这台电脑上确认 Windows 提示":"已开启 · 还需在本机授权一次，退出屏间后失效",
+        admin.Children.Add(Row("控制管理员窗口",!available?"只控制普通窗口":authorized?"本次已授权 · 退出屏间即结束":pending?"请在这台电脑上确认 Windows 提示":"已开启 · 每次运行只在首次需要时确认，切屏和重连不用重复授权",
             Toggle("控制管理员窗口",available,v=>inputHost?.SetAdminEnabled(v),inputHost!=null),"\uE72E","#2465CF"));
         if(available&&!pending){
             var button=UI.Button(authorized?"结束授权":"本次允许",()=>{if(authorized)inputHost?.EndAdmin();else inputHost?.RequestAdmin();},!authorized,true);

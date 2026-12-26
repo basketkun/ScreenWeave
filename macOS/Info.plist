@@ -6,7 +6,7 @@
 <key>CFBundleDisplayName</key><string>屏间</string>
 <key>CFBundleExecutable</key><string>ScreenWeave</string>
 <key>CFBundleShortVersionString</key><string>0.3.5</string>
-<key>CFBundleVersion</key><string>28</string>
+<key>CFBundleVersion</key><string>30</string>
 <key>ScreenWeaveIdleUpdate</key><true/>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>

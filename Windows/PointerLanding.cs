@@ -12,6 +12,16 @@ namespace ScreenWeave;
 sealed partial class Input {
     ulong routeToken;
     long lastVerified;
+    (double x,double y)? initialLanding;
+
+    // native_enter already verified this position. Rust can coalesce the next
+    // motion with a newer sample. Drop only an exact first repeat, never a
+    // nearby changed point, and never suppress a later deliberate return.
+    static bool LandedAlready(ref (double x,double y)? landing,double x,double y){
+        var prior=landing;
+        landing=null;
+        return prior is {} p&&p.x==x&&p.y==y;
+    }
     long lastRecovery=-1;
     IntPtr lastRecoveryWindow;
     internal Func<bool>? ShowForRecovery;
@@ -35,6 +45,9 @@ sealed partial class Input {
     [DllImport("advapi32")]static extern bool GetTokenInformation(IntPtr token,int info,out uint value,uint size,out uint used);
     static bool HigherForeground(IntPtr window){
         if(window==IntPtr.Zero||GetWindowThreadProcessId(window,out uint pid)==0||pid==Environment.ProcessId)return false;
+        return HigherProcess(pid);
+    }
+    internal static bool HigherProcess(uint pid){
         var p=OpenProcess(0x1000,false,pid); // query only, never open a window for input
         if(p==IntPtr.Zero)return false;
         try{
@@ -75,7 +88,7 @@ sealed partial class Input {
         if(!closing)engine.Send(new{op="pointer_recovery",result});
     }
     void RejectPointer(ulong token,IntPtr window,bool stationary,Point before,long started){
-        bool held=buttons.Count!=0||keys.Count!=0;
+        bool held=buttons.Count!=0||keyboard.Busy;
         accepted=false;
         var denied=engine.Send(new{op="native_reject",token});
         ReleaseAll();
@@ -138,13 +151,13 @@ sealed partial class Input {
         var window=entry?GetForegroundWindow():IntPtr.Zero;
         bool prior=GetCursorPos(out var before);
         if(!prior&&!CheckDesktop())return false;
-        bool sent=MoveRemote(x,y);
+        bool sent=MoveRemote(x,y,true);
         bool stationary=prior&&!At(before,x,y);
         for(int i=0;i<3;i++){
             if(i!=0)Thread.Sleep(i==1?1:8);
             if(!GetCursorPos(out var actual)){stationary=false;break;}
             if(sent&&At(actual,x,y)){
-                if(entry&&pairedPointer&&elevatedWindow&&AdminActive&&prior&&!At(before,x,y))adminLanded=true;
+                if(entry&&pointerWriter!=null&&prior&&!At(before,x,y)&&HigherForeground(window))adminLanded=true;
                 lastVerified=Environment.TickCount64;return true;
             }
             stationary&=Same(before,actual);
@@ -155,24 +168,34 @@ sealed partial class Input {
     }
 
     void Enter(JsonObject e,long queued){
-        accepted=false;adminLanded=false;
+        accepted=false;adminLanded=false;initialLanding=null;
         if(!receiving||captured||e.B("login")||receiveEpoch.Length==0||receiveEpoch!=e.S("epoch")
            ||Environment.TickCount64-queued>=400||e["token"]?.GetValue<ulong>() is not ulong token)return;
         if(e.B("pointer")){
             if(e["x"]==null||e["y"]==null||!engine.Send(new{op="native_probe",token}).B("ok"))return;
             pairedPointer=e.B("paired_pointer");
+            pointerWriter=pairedPointer?adminLink:null;
+            requestedPoint=null;
             if(!VerifiedMove(token,e.D("x"),e.D("y"),true))return;
         }
         accepted=engine.Send(new{op="native_confirm",token,admin_landing=adminLanded}).B("ok");
-        if(accepted)routeToken=token;
+        if(accepted){
+            routeToken=token;
+            if(e.B("pointer"))initialLanding=(e.D("x"),e.D("y"));
+        }
         else EndPairedPointer();
     }
     void ReceiveMotion(double x,double y){
+        if(LandedAlready(ref initialLanding,x,y))return;
         if(Environment.TickCount64-lastVerified>=120){
             VerifiedMove(routeToken,x,y,false);
         }else if(!MoveRemote(x,y))RejectPointer(routeToken,IntPtr.Zero,false,default,Environment.TickCount64);
     }
     internal static bool LandingSelfTest(){
+        (double x,double y)? first=(-18,260);
+        if(!LandedAlready(ref first,-18,260)||LandedAlready(ref first,-18,260))return false;
+        first=(-18,260);
+        if(LandedAlready(ref first,-17.8,260)||LandedAlready(ref first,-18,260))return false;
         var original=new Point{X=-18,Y=260};
         var arrived=new Point{X=-6,Y=260};
         return !At(original,-6,260)&&At(arrived,-6,260)&&At(arrived,-6.49,260.5)

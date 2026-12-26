@@ -97,9 +97,14 @@ final class InputBridge {
   var permissionLost: () -> Void = {}
   var localControl: () -> Void = {}
   var inputUnavailable: () -> Void = {}
+  private var localBounds = [CGRect]()
   private var previous: CGPoint?
   private var relativePending = false
-  private var warpDeadline: TimeInterval = 0
+  // Quartz timestamps use uptime nanoseconds. Keep the cutoff independent
+  // of coordinate agreement: an innocuous first sample can precede an old
+  // movement from the previous screen in the event tap queue.
+  private var warpStamp: UInt64 = 0
+  private var awaitingAlignment = false
   private var hiddenDisplay: CGDirectDisplayID?
   private var gesturePort: MasterGesturePort?
   private var gestureGeneration = 0
@@ -188,6 +193,7 @@ final class InputBridge {
     var testShowCount = 0
     var testAssociations = 0
     var testWarpCount = 0
+    var testWarpSucceeds = true
     var testWatching: Bool { protectionTimer != nil }
     func testMode(source: Bool = false, receiver: Bool = false) {
       enabled = source
@@ -300,6 +306,9 @@ final class InputBridge {
     }
     if (receiving && !receive) || (enabled && !capturing) { release() }
     enabled = capturing
+    localBounds = mouse ? state.a("displays").map {
+      CGRect(x: $0.n("x"), y: $0.n("y"), width: $0.n("w"), height: $0.n("h"))
+    } : []
     receiving = receive
     gestures(thumb)
     if !mouse && (remote || hiddenDisplay != nil) { capture(false) }
@@ -500,6 +509,17 @@ final class InputBridge {
         if !consumed { relativePending = false }
         return consumed
       }
+      let now = DispatchTime.now().uptimeNanoseconds
+      if warpStamp != 0 {
+        if now &- warpStamp > 120_000_000 {
+          warpStamp = 0
+          awaitingAlignment = false
+        } else if e.timestamp != 0 && e.timestamp < warpStamp && warpStamp - e.timestamp < 500_000_000 {
+          // This move happened before the warp. Neither feed it back to the
+          // router nor let it move the visible cursor back to the old edge.
+          return true
+        }
+      }
       let before = previous ?? CGEvent(source: nil)?.location ?? p
       let ax = p.x - before.x, ay = p.y - before.y
       // Ignore the old absolute position that Quartz can report just after a
@@ -511,12 +531,23 @@ final class InputBridge {
         if abs(absolute) <= 1 { return false }
         return absolute * physical <= 0 || abs(absolute) > 3 + 4 * abs(physical)
       }
-      let stale = warpDeadline > 0 && ProcessInfo.processInfo.systemUptime < warpDeadline
-        && (disagrees(ax, dx) || disagrees(ay, dy))
+      let stale = awaitingAlignment && (disagrees(ax, dx) || disagrees(ay, dy))
       if !stale {
-        warpDeadline = 0
-        if ax != 0 && abs(ax) < 5000 { dx = ax }
-        if ay != 0 && abs(ay) < 5000 { dy = ay }
+        if dx != 0 || dy != 0 { awaitingAlignment = false }
+        // Quartz can clip the absolute position to the final pixel even
+        // when this very sample already went beyond it. Keep only that
+        // outward excess. Elsewhere prefer the accelerated desktop motion.
+        let bounds = (abs(dx) > abs(ax) || abs(dy) > abs(ay))
+          ? localBounds.first { $0.contains(before) && $0.contains(p) } : nil
+        func step(_ absolute: Double, _ physical: Double, _ at: CGFloat,
+                  _ low: CGFloat?, _ high: CGFloat?) -> Double {
+          guard absolute != 0, abs(absolute) < 5000 else { return physical }
+          if let low, at <= low && physical < absolute && absolute < 0 { return physical }
+          if let high, at >= high - 1 && physical > absolute && absolute > 0 { return physical }
+          return absolute
+        }
+        dx = step(ax, dx, p.x, bounds?.minX, bounds?.maxX)
+        dy = step(ay, dy, p.y, bounds?.minY, bounds?.maxY)
       }
       let consume = send(0, before.x, before.y, dx, dy)
       if consume { relativePending = true }
@@ -558,7 +589,8 @@ final class InputBridge {
     if remote != enabled { gestureOrigin = nil }
     remote = enabled
     relativePending = false
-    warpDeadline = 0
+    warpStamp = 0
+    awaitingAlignment = false
     if enabled && hiddenDisplay == nil {
       let id = CGMainDisplayID()
       #if SW_INPUT_TEST
@@ -633,19 +665,22 @@ final class InputBridge {
     guard !locked else { return }
     pointer = CGPoint(x: v.n("x"), y: v.n("y"))
     if v.b("warp") {
-      previous = pointer
-      if remote || hiddenDisplay != nil {
-        capture(false)
-        previous = pointer
-      }
-      relativePending = false
-      warpDeadline = ProcessInfo.processInfo.systemUptime + 0.12
-      lastMotion = nil
+      // Position the hidden cursor first. Releasing it before the warp can
+      // reveal the old edge and admit a new crossing between two callbacks.
+      let returning = remote || hiddenDisplay != nil
       #if SW_INPUT_TEST
         testWarpCount += 1
+        let moved = testWarpSucceeds
       #else
-        CGWarpMouseCursorPosition(pointer)
+        let moved = CGWarpMouseCursorPosition(pointer) == .success
       #endif
+      let stamp = DispatchTime.now().uptimeNanoseconds
+      if returning { capture(false) }
+      previous = moved ? pointer : nil
+      relativePending = false
+      warpStamp = moved ? stamp : 0
+      awaitingAlignment = moved
+      lastMotion = nil
     } else if receiving {
       observeLocalClicks()
       syncProtection()

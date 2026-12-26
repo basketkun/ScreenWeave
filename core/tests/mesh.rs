@@ -3461,3 +3461,194 @@ fn ordinary_mouse_rebound_after_a_fast_landing_does_not_ping_pong_or_skip_a_corn
     assert!(m.input(5, 0., 0., -75., 0., 0, false));
     assert_eq!(m.view()["focus"], m.id);
 }
+
+#[test]
+fn switch_latency_local_retreat_does_not_wait_for_native_ack() {
+    let m = Desk::new("macOS", 1);
+    let w = Desk::new("Windows", 1);
+    m.pair(&w);
+    m.play();
+    m.live(1);
+    w.live(1);
+    w.cmd(json!({"op":"receiver_ready","enabled":true,"native_ack":true}));
+    assert!(m.input(0, 639., 200., 7., 0., 0, false));
+    let first = w.event("native_enter");
+    assert!(m.engine.state.lock().router.pending.is_some());
+    // Jitter is still filtered. A real retreat must work even while the
+    // Windows dispatcher hasn't verified the first pointer landing yet.
+    assert!(m.input(5, 0., 0., -8., 0., 0, false));
+    assert_eq!(m.view()["focus"], w.id);
+    assert!(m.input(5, 0., 0., -24., 0., 0, false));
+    assert_eq!(
+        m.view()["remote"],
+        false,
+        "retreat swallowed during confirmation"
+    );
+    assert_eq!(m.event("capture")["enabled"], true);
+    assert_eq!(m.event("capture")["enabled"], false);
+    assert_eq!(m.event("motion")["warp"], true);
+    w.event("release");
+    assert_eq!(
+        w.engine
+            .command(json!({"op":"native_confirm","token":first["token"]}))
+            .unwrap()["ok"],
+        false
+    );
+    assert!(!m.input(1, 0., 0., 0., 0., 1, true));
+    assert!(!m.input(1, 0., 0., 0., 0., 1, false));
+    assert!(m.input(0, 639., 180., 28., 0., 0, false));
+    let second = w.event("native_enter");
+    assert_ne!(first["token"], second["token"]);
+    w.cmd(json!({"op":"native_confirm","token":second["token"]}));
+    m.wait("fresh crossing acknowledged", |_| {
+        m.engine.state.lock().router.pending.is_none()
+    });
+    assert_eq!(m.view()["focus"], w.id);
+}
+
+#[test]
+fn switch_latency_last_position_does_not_wait_for_housekeeping() {
+    let m = Desk::new("macOS", 1);
+    let a = Desk::new("Android", 1);
+    m.pair(&a);
+    m.play();
+    m.live(1);
+    a.live(1);
+    assert!(m.input(0, 639., 200., 15., 0., 0, false));
+    let mut x = a.event("motion")["x"].as_f64().unwrap();
+    m.wait("entered tablet", |_| {
+        m.engine.state.lock().router.pending.is_none()
+    });
+    let mut delays = Vec::new();
+    for _ in 0..5 {
+        // Model a lost last datagram by advancing the receiver's movement
+        // watermark past just that packet. A reliable correction is required.
+        let next = m.engine.state.lock().router.seq + 1;
+        a.engine.state.lock().router.rx_move = next;
+        let start = Instant::now();
+        assert!(m.input(5, 0., 0., 7., 0., 0, false));
+        let event = a.event("motion");
+        delays.push(start.elapsed().as_millis());
+        x += 7.;
+        assert_eq!(event["x"], x);
+    }
+    delays.sort_unstable();
+    eprintln!("lost final movement correction (ms): {delays:?}");
+    // Large scheduling allowance for loaded runners, independent of tick phase.
+    assert!(
+        delays[2] < 90,
+        "last movement still waits for a housekeeping tick"
+    );
+}
+
+#[test]
+fn switch_latency_third_screen_cancels_unconfirmed_middle_screen() {
+    let m = Desk::new("macOS", 1);
+    let w = Desk::new("Windows", 1);
+    let a = Desk::new("Android", 1);
+    m.pair(&w);
+    m.pair(&a);
+    w.pair(&a);
+    m.play();
+    for d in [&m, &w, &a] {
+        d.live(2);
+    }
+    let mut map = m.view()["layout"]["screens"].clone();
+    for screen in map.as_array_mut().unwrap() {
+        screen["x"] = json!(if screen["node"] == m.id {
+            0
+        } else if screen["node"] == w.id {
+            640
+        } else {
+            1280
+        });
+        screen["y"] = json!(0);
+    }
+    m.cmd(json!({"op":"layout","screens":map,"source":m.id}));
+    for d in [&m, &w, &a] {
+        d.wait("three-screen row", |v| v["layout"]["screens"] == map);
+        d.live(2);
+        d.drain();
+    }
+    w.cmd(json!({"op":"receiver_ready","enabled":true,"native_ack":true}));
+    a.cmd(json!({"op":"receiver_ready","enabled":true,"native_ack":true}));
+    // One event still cannot skip a screen. A second deliberate move may
+    // pass through it even when the middle desktop is busy.
+    assert!(m.input(0, 639., 100., 1200., 0., 0, false));
+    let request = w.event("native_enter");
+    assert_eq!(m.view()["focus"], w.id);
+    assert!(m.input(5, 0., 0., 21., 0., 0, false));
+    assert_eq!(
+        m.view()["focus"],
+        a.id,
+        "middle screen swallowed the next crossing"
+    );
+    let current = a.event("native_enter");
+    w.event("release");
+    assert_eq!(
+        w.engine
+            .command(json!({"op":"native_confirm","token":request["token"]}))
+            .unwrap()["ok"],
+        false
+    );
+    assert!(m.engine.state.lock().router.pending.is_some());
+    a.cmd(json!({"op":"native_confirm","token":current["token"]}));
+    m.wait("tablet confirmed", |_| {
+        m.engine.state.lock().router.pending.is_none()
+    });
+    assert!(m.input(1, 0., 0., 0., 0., 1, true));
+    assert!(m.input(1, 0., 0., 0., 0., 1, false));
+    for down in [true, false] {
+        assert_eq!(a.event("input")["down"], down);
+    }
+    while let Some(event) = w.engine.wait(0) {
+        assert!(!matches!(
+            event["kind"].as_str(),
+            Some("input" | "motion" | "native_enter")
+        ));
+    }
+}
+
+#[test]
+fn switch_latency_reconciles_once_and_never_replays_to_another_screen() {
+    let m = Desk::new("macOS", 1);
+    let w = Desk::new("Windows", 1);
+    m.pair(&w);
+    m.play();
+    m.live(1);
+    w.live(1);
+    w.cmd(json!({"op":"receiver_ready","enabled":true,"native_ack":true}));
+    assert!(m.input(0, 639., 200., 14., 0., 0, false));
+    let first = w.event("native_enter");
+    w.event("motion");
+    let seq = {
+        // Deliver a matching confirmation between two reports, before the
+        // idle timer. Only the final absolute position may be repaired.
+        let mut s = m.engine.state.lock();
+        let epoch = s.saved.layout.epoch.clone();
+        let focus = s.router.focus;
+        let seq = s.router.seq;
+        w.engine.state.lock().router.rx_move = seq + 3;
+        for _ in 0..3 {
+            assert!(s.motion(0., 0., 8., 0.));
+        }
+        s.focus_ack(&w.id, &epoch, focus.wrapping_sub(1));
+        assert_eq!(s.router.seq, seq + 3);
+        s.focus_ack(&w.id, &epoch, focus);
+        assert_eq!(s.router.seq, seq + 4);
+        s.focus_ack(&w.id, &epoch, focus);
+        assert_eq!(s.router.seq, seq + 4);
+        s.router.seq
+    };
+    assert_eq!(w.event("motion")["x"], first["x"].as_f64().unwrap() + 24.);
+    w.cmd(json!({"op":"native_confirm","token":first["token"]}));
+    assert!(m.input(5, 0., 0., 9., 0., 0, false));
+    assert!(m.input(5, 0., 0., -100., 0., 0, false));
+    w.event("release");
+    assert_eq!(m.view()["remote"], false);
+    thread::sleep(Duration::from_millis(70));
+    assert_eq!(m.engine.state.lock().router.seq, seq + 2);
+    while let Some(event) = w.engine.wait(0) {
+        assert!(!matches!(event["kind"].as_str(), Some("motion" | "input")));
+    }
+}

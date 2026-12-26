@@ -59,7 +59,9 @@ internal sealed class LocalUpdate : IDisposable {
         }
         return Convert.ToHexString(hash.GetHashAndReset());
     }
-    internal static bool Idle(JsonObject s)=>s.S("id").Length>0&&s.B("active")&&
+    // Replacing the desktop would also end the local user's UAC grant.
+    // A background update must never make them approve the same session twice.
+    internal static bool Idle(JsonObject s,bool adminInUse)=>!adminInUse&&s.S("id").Length>0&&s.B("active")&&
         !s.B("remote")&&!s.B("screen_off")&&!s.B("suspended")&&!s.B("cursor_locked")&&
         !s.B("halted")&&!s.B("pairing")&&!s.B("input_busy")&&
         !s.A("transfers").Any()&&!s.A("pending").Any();
@@ -232,13 +234,13 @@ internal sealed class LocalUpdate : IDisposable {
            MatchesDesktop(0,0,user,user))return false;
         if(IsVersion("1.2.3.4/extra",out _)||IsVersion("1.2",out _)||!IsVersion("0.3.5.2",out _))return false;
         var s=new JsonObject{{"id","test"},{"active",true}};
-        if(!Idle(s)||Idle(new JsonObject{{"id","test"}}))return false;
+        if(!Idle(s,false)||Idle(s,true)||Idle(new JsonObject{{"id","test"}},false))return false;
         foreach(var k in new[]{"remote","screen_off","suspended","input_busy","halted","pairing","cursor_locked"}){
-            s[k]=true;if(Idle(s))return false;s[k]=false;
+            s[k]=true;if(Idle(s,false))return false;s[k]=false;
         }
         foreach(var k in new[]{"transfers","pending"}){
             s[k]=new JsonArray(new JsonObject{{"started",false}});
-            if(Idle(s))return false;s.Remove(k);
+            if(Idle(s,false))return false;s.Remove(k);
         }
         var legacy=new JsonObject{{"ok",true},{"active",true},{"source",true},{"remote",false},{"locked",false}};
         if(!LegacyReady(legacy)||LegacyReady(null))return false;

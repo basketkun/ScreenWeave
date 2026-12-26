@@ -5,10 +5,12 @@ param(
     [Parameter(Mandatory=$true)][string]$Archive,
     [Parameter(Mandatory=$true)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$Sha256,
     [Parameter(Mandatory=$true)][version]$Version,
-    [switch]$VerifyOnly
+    [switch]$VerifyOnly,
+    [switch]$NextLaunch
 )
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
+if($NextLaunch -and ($VerifyOnly -or $Version -lt [version]'0.3.5.28')){throw 'Invalid next launch request'}
 if($Version.Revision -lt 0 -or $Version -le [version]'0.3.5.2'){throw 'Unsupported target version'}
 $files=@('ScreenWeave.Desktop.exe','ScreenWeave.Desktop.dll','ScreenWeave.Desktop.deps.json',
     'ScreenWeave.Desktop.runtimeconfig.json','screenweave.dll','ScreenWeave.Bluetooth.exe')
@@ -39,6 +41,17 @@ function Assert-Package([string]$FolderPath) {
 }
 function Get-LiveTrial {
     $apps=@(Get-Process -Name ScreenWeave.Desktop -ErrorAction SilentlyContinue)
+    if($NextLaunch -and $apps.Count -eq 2){
+        # A live companion is not another installation. Only stage for the
+        # next user launch. Never signal, stop or transfer its authorization.
+        $pair=@(Get-CimInstance Win32_Process -Filter "Name='ScreenWeave.Desktop.exe'")
+        $child=@($pair|Where-Object {$_.CommandLine -match '\s--paired-desktop-input\s+\d+\s+[0-9a-f]{32}$'})
+        if($pair.Count -ne 2 -or $child.Count -ne 1){throw 'Unexpected companion'}
+        $parent=@($apps|Where-Object Id -eq $child[0].ParentProcessId)
+        if($parent.Count -ne 1 -or $child[0].ProcessId -notin $apps.Id -or $parent[0].SessionId -ne $child[0].SessionId -or
+           $child[0].ExecutablePath -ne $parent[0].Path -or $child[0].CommandLine -notmatch ('\s--paired-desktop-input\s+'+$parent[0].Id+'\s+[0-9a-f]{32}$')){throw 'Unrelated companion'}
+        $apps=$parent
+    }
     if($apps.Count -ne 1 -or $apps[0].SessionId -le 0){throw 'Expected one running desktop instance'}
     $v=[version]$apps[0].FileVersion
     if($v.Revision -lt 0 -or $apps[0].Path -ne (Join-Path $base "ScreenWeave-Test-$v\ScreenWeave.Desktop.exe")){throw 'Unexpected desktop build'}
@@ -101,6 +114,9 @@ try {
     $verified=Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
     if(!$verified.success -or !$verified.updates -or !$verified.inputLoop -or !$verified.mouseProfiles){throw 'Incomplete self-test'}
     if($Version -ge [version]'0.3.5.21' -and (!$verified.loginStartup -or !$verified.independentInput)){throw 'Login shortcut and native dispatch checks are required'}
+    if($Version -ge [version]'0.3.5.28' -and !$verified.mixedWindows){throw 'Mixed desktop and activation tests required'}
+    if($Version -ge [version]'0.3.5.27' -and !$verified.pointerDispatch){throw 'Windows pointer routing checks required'}
+    if($Version -ge [version]'0.3.5.27' -and !$verified.sharedKeyboard){throw 'Command and Windows key checks required'}
     if($Version -ge [version]'0.3.5.25' -and !$verified.pairedLink){throw 'Paired input transport test required'}
     if($Version -ge [version]'0.3.5.24' -and !$verified.adminInput){throw 'Paired desktop input tests are required'}
     if($Version -ge [version]'0.3.5.23' -and !$verified.pointerRecovery){throw 'Foreground recovery tests are required'}
@@ -151,6 +167,42 @@ try {
     $backup=Join-Path $keep ("before-$Version-"+[Guid]::NewGuid().ToString('N')+'.lnk')
     [IO.File]::Copy($shortcut,$backup,$false)
     if((Get-LiveTrial).Id -ne $old.Id){throw 'Running build changed'}
+    if($NextLaunch){
+        if($legacy -or $current -ge $Version){throw 'Expected a newer managed build'}
+        $login=Join-Path ([Environment]::GetFolderPath('Startup')) ($name+'.lnk')
+        $paths=@($shortcut)
+        if(Test-Path -LiteralPath $login){
+            Assert-Plain $login
+            $entry=$shell.CreateShortcut($login)
+            $description=$name+' '+[char]0x00B7+' '+(-join ([char[]]@(0x767B,0x5F55,0x540E,0x5728,0x6258,0x76D8,0x8FD0,0x884C)))
+            if($entry.TargetPath -ne $old.Path -or $entry.Arguments -cne '--background' -or $entry.Description -cne $description){throw 'Login shortcut is not managed by this copy'}
+            $paths+=$login
+        }
+        $backups=@{};$written=@()
+        try{
+            foreach($p in $paths){
+                $b=Join-Path $keep ("before-$Version-"+[Guid]::NewGuid().ToString('N')+'.lnk')
+                [IO.File]::Copy($p,$b,$false)
+                $backups[$p]=$b
+                $currentLink=$shell.CreateShortcut($p)
+                $expected=if($p -eq $login){'--background'}else{''}
+                if($currentLink.TargetPath -ne $old.Path -or $currentLink.Arguments -cne $expected){throw 'Shortcut changed'}
+                $currentLink.TargetPath=$target
+                $currentLink.WorkingDirectory=$folder
+                $currentLink.IconLocation=$target+',0'
+                if((Get-FileHash -LiteralPath $p).Hash -ne (Get-FileHash -LiteralPath $b).Hash){throw 'Shortcut changed'}
+                $written+=$p
+                $currentLink.Save()
+                $readBack=$shell.CreateShortcut($p)
+                if($readBack.TargetPath -ne $target -or $readBack.Arguments -cne $expected){throw 'Staged shortcut mismatch'}
+            }
+        }catch{
+            foreach($p in $written){[IO.File]::Copy($backups[$p],$p,$true)}
+            throw
+        }
+        Write-Output "Staged $Version for next launch, active $current unchanged"
+        return
+    }
     if(!$legacy -and $current -lt $Version){
         $request=Start-Process -FilePath $target -ArgumentList @('--request-update',[string]$old.Id) -PassThru
         if(!$request.WaitForExit(18000)){throw 'Update request timed out'}

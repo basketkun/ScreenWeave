@@ -11,7 +11,7 @@ android {
         applicationId = "local.screenweave"
         minSdk = if (television) 24 else 28
         targetSdk = 36
-        versionCode = 23
+        versionCode = 24
         versionName = "0.3.5"
         buildConfigField("boolean", "TELEVISION", television.toString())
         manifestPlaceholders["television"] = television.toString()

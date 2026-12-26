@@ -27,6 +27,19 @@ final class TransferProgress: ObservableObject {
   }
 }
 final class Store: ObservableObject {
+  // The core writes capture-off immediately before a return warp. Deliver
+  // that pair in a single main-thread turn. If the next event is anything
+  // else, preserve both in order. A missing warp must still release locally.
+  static func returnEvents(_ event: J, next: () -> J) -> (J, J?) {
+    guard event.s("kind") == "capture", event["enabled"] as? Bool == false else {
+      return (event, nil)
+    }
+    let follow = next()
+    if follow.s("kind") == "motion" && follow.b("warp") && !follow.b("login") {
+      return (follow, nil)
+    }
+    return (event, follow.isEmpty ? nil : follow)
+  }
   let fileProgress = TransferProgress()
   private var preparingFiles = 0
   private let fileReader = DispatchQueue(label: "local.screenweave.send", qos: .userInitiated)
@@ -210,9 +223,13 @@ final class Store: ObservableObject {
           let event = Native.decode(sw_wait(h, 10000))
           if event.isEmpty { continue }
           let queued = ProcessInfo.processInfo.systemUptime
+          let (first, second) = Store.returnEvents(event) { Native.decode(sw_wait(h, 2)) }
           DispatchQueue.main.sync { [weak self] in
             guard let self, self.handle == h else { return }
-            self.process(event, age: ProcessInfo.processInfo.systemUptime - queued)
+            self.process(first, age: ProcessInfo.processInfo.systemUptime - queued)
+            if let second, self.handle == h {
+              self.process(second, age: ProcessInfo.processInfo.systemUptime - queued)
+            }
           }
         }
       }

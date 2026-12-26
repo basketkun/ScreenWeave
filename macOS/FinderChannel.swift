@@ -100,19 +100,31 @@ struct FinderChannel {
     return nil
   }
 
-  // An empty request asks for current destinations only. The user's paths
-  // never leave the extension until they choose a specific device.
-  func targets() -> [FileTarget] {
-    guard let fd = open(server: false) else { return [] }
+  // A bare half-close can leave both ends of a local socket waiting for
+  // input until their timeouts. A distinct byte wakes the reader, carries
+  // no user paths, and cannot be mistaken for a JSON file selection.
+  static let listRequest = Data([0])
+  static func isListRequest(_ data: Data) -> Bool { data == listRequest || data.isEmpty }
+
+  private func exchange(_ request: Data) -> Data? {
+    guard let fd = open(server: false) else { return nil }
     defer { close(fd) }
-    guard Self.write(fd, Data()), let data = Self.read(fd),
+    guard Self.write(fd, request) else { return nil }
+    return Self.read(fd)
+  }
+
+  static func queryTargets(_ ask: (Data) -> Data?) -> [FileTarget] {
+    guard let reply = ask(listRequest) else { return [] }
+    // A previous host closes an unknown request without a response. Only
+    // retry that read-only query, never an error, a valid [] or a file pick.
+    guard let data = reply.isEmpty ? ask(Data()) : reply,
           let items = try? JSONDecoder().decode([FileTarget].self, from: data) else { return [] }
     return items
   }
+  func targets() -> [FileTarget] { Self.queryTargets(exchange) }
   func deliver(_ pick: FilePick) -> Bool {
-    guard pick.valid, let data = try? JSONEncoder().encode(pick), let fd = open(server: false) else { return false }
-    defer { close(fd) }
-    return Self.write(fd, data) && Self.read(fd) == Data([1])
+    guard pick.valid, let data = try? JSONEncoder().encode(pick) else { return false }
+    return exchange(data) == Data([1])
   }
 }
 
@@ -151,7 +163,7 @@ final class FinderServer {
     lock.lock()
     let current = targets
     lock.unlock()
-    if data.isEmpty {
+    if FinderChannel.isListRequest(data) {
       if let items = try? JSONEncoder().encode(current) { _ = FinderChannel.write(fd, items) }
     } else if let pick = try? JSONDecoder().decode(FilePick.self, from: data), pick.valid {
       // Send once, even if Finder closes the socket before receiving the ACK.

@@ -185,6 +185,7 @@ impl Engine {
         }
         s.drain_local_buttons();
         let prior_due = s.router.edge_wait.as_ref().map(|w| w.due);
+        let prior_tail = s.router.motion_tail.map(|t| t.seq);
         if !matches!(kind, 0 | 5 | 7 | 8) {
             s.router.edge_wait = None;
             s.router.wake_attempt = None;
@@ -222,6 +223,22 @@ impl Engine {
                     state.lock().finish_edge_wait(due);
                 });
             }
+        }
+        if let (Some(rt), Some(tail)) = (
+            &self.runtime,
+            s.router.motion_tail.filter(|t| Some(t.seq) != prior_tail),
+        ) {
+            let state = s.handle.clone();
+            rt.spawn(async move {
+                let mut due = tail.due;
+                loop {
+                    tokio::time::sleep_until(due.into()).await;
+                    let Some(state) = state.upgrade() else { return };
+                    let next = state.lock().finish_motion_tail(tail.seq);
+                    let Some(next) = next else { return };
+                    due = next;
+                }
+            });
         }
         consumed
     }

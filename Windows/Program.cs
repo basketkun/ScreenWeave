@@ -58,6 +58,9 @@ sealed class Program : Application {
             var buttonRecovery=LocalMouseButtons.SelfTest();
             var loginStartup=ShellLinks.LoginTest(temp.FullName,Environment.ProcessPath!);
             var independentInput=EventDelivery.SelfTest();
+            var mixedWindows=Input.MixedWindowsSelfTest();
+            var pointerDispatch=Input.PointerDispatchSelfTest();
+            var sharedKeyboard=SharedKeyboard.SelfTest();
             var pointerLanding=Input.LandingSelfTest();
             var pointerRecovery=Input.RecoverySelfTest();
             var adminInput=Input.AdminSelfTest();
@@ -78,36 +81,66 @@ sealed class Program : Application {
             var explorerSend=ExplorerSend.SelfTest();
             var deviceShortcuts=DeviceShortcuts.SelfTest(temp.FullName);
             var filePreparation=FilePreparation.SelfTest();
-            var success=pairedLink&&adminInput&&pointerRecovery&&pointerLanding&&loginStartup&&filePreparation&&deviceShortcuts&&explorerSend&&fileInbox&&localConfig&&updates&&inputLoop&&radio&&mouseProfiles&&safe&&monitorIds&&KeyMap.FromVk[67]==6&&KeyMap.ToVk[25]==86&&state.O("layout").A("screens").Count()==ds.Count;
-            File.WriteAllText(file,JsonSerializer.Serialize(new{success,pairedLink,adminInput,pointerRecovery,pointerLanding,loginStartup,explorerSend,deviceShortcuts,filePreparation,fileInbox,safe,monitorIds,mouseProfiles,inputLoop,independentInput,buttonRecovery,localConfig,updates,radio,session=Process.GetCurrentProcess().SessionId,displays=ds.Select(d=>new{d.w,d.h,d.x,d.y,d.rotation,d.scale,mirror=d.mirrors.Length}),mapped=KeyMap.ToVk.Count}));
+            var success=mixedWindows&&pointerDispatch&&sharedKeyboard&&pairedLink&&adminInput&&pointerRecovery&&pointerLanding&&loginStartup&&filePreparation&&deviceShortcuts&&explorerSend&&fileInbox&&localConfig&&updates&&inputLoop&&radio&&mouseProfiles&&safe&&monitorIds&&KeyMap.FromVk[67]==6&&KeyMap.ToVk[25]==86&&state.O("layout").A("screens").Count()==ds.Count;
+            File.WriteAllText(file,JsonSerializer.Serialize(new{success,mixedWindows,pointerDispatch,sharedKeyboard,pairedLink,adminInput,pointerRecovery,pointerLanding,loginStartup,explorerSend,deviceShortcuts,filePreparation,fileInbox,safe,monitorIds,mouseProfiles,inputLoop,independentInput,buttonRecovery,localConfig,updates,radio,session=Process.GetCurrentProcess().SessionId,displays=ds.Select(d=>new{d.w,d.h,d.x,d.y,d.rotation,d.scale,mirror=d.mirrors.Length}),mapped=KeyMap.ToVk.Count}));
             return success?0:1;
         }catch(Exception e){File.WriteAllText(file,e.ToString());return 2;}
         finally{try{temp.Delete(true);}catch{}}
     }
     // A new copy must not silently reactivate an older installation.
     // Never manage programs in a different user session.
-    static bool OfferSwitch(Mutex singleton){
+    enum UpgradeChoice { Later,Update,UpdateAndRequest }
+    // Only the explicit, foreground launch of a new build can offer this.
+    // Background startup, a remote request and file sends cannot confirm it.
+    static UpgradeChoice AskForSwitch(bool canRequest){
+        var dialog=new Window{Title="屏间 · 更新",Width=434,SizeToContent=SizeToContent.Height,
+            WindowStartupLocation=WindowStartupLocation.CenterScreen,ResizeMode=ResizeMode.NoResize,
+            Background=UI.Page};
+        var content=UI.Stack();content.Margin=new(24);
+        content.Children.Add(UI.Text("新版本已就绪",20,UI.Ink,true));
+        var body=UI.Hint(canRequest?
+            "配对和布局会保留。更新将结束原来的管理员授权。如果要继续控制管理员窗口，Windows 会请你在本机确认一次。":
+            "配对和布局会保留。请先松开键鼠，完成文件传输。更新时会短暂重连。");
+        body.Margin=new(0,10,0,16);content.Children.Add(body);
+        UpgradeChoice choice=UpgradeChoice.Later;
+        void Add(string name,UpgradeChoice value,bool primary){
+            var button=UI.Button(name,()=>{choice=value;dialog.DialogResult=true;},primary);
+            button.Margin=new(0,6,0,0);button.IsCancel=value==UpgradeChoice.Later;
+            content.Children.Add(button);
+        }
+        if(canRequest)Add("更新并控制管理员窗口",UpgradeChoice.UpdateAndRequest,true);
+        Add(canRequest?"只更新屏间":"立即更新",UpgradeChoice.Update,!canRequest);
+        Add("稍后再说",UpgradeChoice.Later,false);
+        dialog.Content=content;
+        dialog.ShowDialog();
+        return choice;
+    }
+    static bool OfferSwitch(Mutex singleton,out string? previous,out bool requestAdmin){
+        previous=null;requestAdmin=false;
         try{
             using var self=Process.GetCurrentProcess();
-            var old=Process.GetProcessesByName(self.ProcessName).FirstOrDefault(p=>p.Id!=self.Id&&p.SessionId==self.SessionId);
-            if(old==null)return false;
+            var others=Process.GetProcessesByName(self.ProcessName)
+                .Where(p=>p.Id!=self.Id&&p.SessionId==self.SessionId).ToArray();
+            using var old=others.SingleOrDefault(p=>!Input.HigherProcess((uint)p.Id));
+            if(old==null||others.Length>2)return false;
             var exe=old.MainModule?.FileName;if(exe==null||String.Equals(exe,Environment.ProcessPath,StringComparison.OrdinalIgnoreCase))return false;
             string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs");
             var dir=Path.GetDirectoryName(exe);
             if(!string.Equals(Path.GetDirectoryName(dir),root,StringComparison.OrdinalIgnoreCase)
                 ||!(Path.GetFileName(dir)??"").StartsWith("ScreenWeave-Test",StringComparison.OrdinalIgnoreCase))return false;
-            if(MessageBox.Show("另一份屏间试用版仍在运行。现在切换到这一版？\n\n请先松开键鼠并完成文件传输。继续会退出原试用版，共享短暂中断，配对和布局保留。",
-                "屏间 · 切换版本",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return false;
-            try{
-                using var end=EventWaitHandle.OpenExisting(@"Local\ScreenWeave_ExitForUpdate");
-                end.Set();
-            }catch(WaitHandleCannotBeOpenedException){
-                // Early test builds have no quit event. Use only with the
-                // local user's confirmation above and only for that exact build.
-                if(!old.HasExited&&string.Equals(old.MainModule?.FileName,exe,StringComparison.OrdinalIgnoreCase))old.Kill(false);
-            }
+            var next=FileVersionInfo.GetVersionInfo(Environment.ProcessPath!).FileVersion;
+            if(!Version.TryParse(next,out var version)||!Version.TryParse(FileVersionInfo.GetVersionInfo(exe).FileVersion,out var running)
+                ||version<=running)return false;
+            bool canRequest=others.Length==2&&LocalUpdate.ManagedTrial()&&!File.Exists(Input.AdminPreference);
+            var choice=AskForSwitch(canRequest);
+            if(choice==UpgradeChoice.Later||old.HasExited)return false;
+            using var end=EventWaitHandle.OpenExisting(@"Local\ScreenWeave_ExitForUpdate");
+            end.Set();
             if(!old.WaitForExit(6500)){MessageBox.Show("请在托盘退出旧版屏间，再打开新版。","屏间");return false;}
-            try{return singleton.WaitOne(2500);}catch(AbandonedMutexException){return true;}
+            try{if(!singleton.WaitOne(2500))return false;}catch(AbandonedMutexException){}
+            previous=exe;
+            requestAdmin=canRequest&&choice==UpgradeChoice.UpdateAndRequest;
+            return true;
         }catch{return false;}
     }
     [STAThread]static int Main(string[] args){
@@ -142,7 +175,9 @@ sealed class Program : Application {
         }
         if(!owns&&replacing)return 5;
         if(!owns&&args.Contains(ShellLinks.Background))return 0;
-        if(!owns&&!(staged?LocalUpdate.Migrate(args,singleton,out previous):OfferSwitch(singleton))){
+        bool requestAdmin=false;
+        if(!owns&&!(staged?LocalUpdate.Migrate(args,singleton,out previous):
+            args.Length==0&&OfferSwitch(singleton,out previous,out requestAdmin))){
             try{using var open=EventWaitHandle.OpenExisting(@"Local\ScreenWeave_Open_1");open.Set();}catch{}
             return 0;
         }
@@ -163,6 +198,7 @@ sealed class Program : Application {
                 app.Notice("登录启动项未能随版本更新，请在键鼠共享中检查");
             if(selection!=null)app.Dispatcher.BeginInvoke(()=>app.ChooseFromMenu(selection));
             else if(!replacing&&!args.Contains("--background"))app.Open();
+            if(requestAdmin)app.Dispatcher.BeginInvoke(app.Input.RequestAdmin,DispatcherPriority.ApplicationIdle);
             ExplorerSend.Listen((request,stop)=>app.Dispatcher.InvokeAsync(()=>app.ReceiveExplorer(request),
                 DispatcherPriority.Normal,stop).Task,explorer.Token);
             return app.Run();
@@ -199,7 +235,8 @@ sealed class Program : Application {
         Input.WatchDesktop();
         shortcuts=DeviceShortcuts.Installed();
         Refresh();Core.Listen(Dispatcher,Input.Native,ProcessEvent);
-        localUpdate=LocalUpdate.Listen(Dispatcher,()=>!closing&&sendMenu==null&&!fileReader.Busy&&LocalUpdate.Idle(Core.Send(new{op="state"})),()=>Shutdown());
+        localUpdate=LocalUpdate.Listen(Dispatcher,()=>!closing&&sendMenu==null&&!fileReader.Busy&&
+            LocalUpdate.Idle(Core.Send(new{op="state"}),Input.AdminActive||Input.AdminPending),()=>Shutdown());
     }
     internal static bool LoginEnabled=>ShellLinks.LoginOwned(ShellLinks.LoginPath(),Environment.ProcessPath!);
     internal static bool StartupDisabled{

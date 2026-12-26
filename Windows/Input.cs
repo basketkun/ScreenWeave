@@ -56,9 +56,9 @@ sealed partial class Input : IDisposable {
         return clip.left<=left&&clip.top<=top&&clip.right>=left+GetSystemMetrics(78)
             &&clip.bottom>=top+GetSystemMetrics(79);
     }
-    readonly HashSet<int> keys=new(),buttons=new();
-    readonly Dictionary<int,int> translated=new();
-    Point anchor;double residualX,residualY;
+    readonly HashSet<int> buttons=new();
+    readonly SharedKeyboard keyboard=new();
+    Point anchor;double residualX;
     internal Action<string>? Notify;
     internal Action<bool>? CaptureChanged;
     public Input(Engine e,ClipboardBridge clip,Dispatcher d){engine=e;board=clip;ui=d;mouseFn=Mouse;keyboardFn=Keyboard;InitMouse();monitor.Tick+=(_,_)=>CheckActivity();}
@@ -329,21 +329,13 @@ sealed partial class Input : IDisposable {
         return new(){type=1,key=new(){vk=(ushort)key,scan=scan,flags=flags,extra=new UIntPtr(Signature)}};
     }
     void RawKey(int vk,bool down)=>Inject(KeyPacket(vk,down));
-    void PhysicalInput(ActionKind kind,int code,int value,NativeInput packet){
-        var sent=ForwardAdmin(kind,code,value);
+    void PhysicalInput(ActionKind kind,int code,int value,NativeInput packet,IntPtr window=default){
+        var sent=ForwardAdmin(kind,code,value,window);
         if(sent==null)Inject(packet);
         else if(!sent.Value&&accepted)RejectPointer(routeToken,IntPtr.Zero,false,default,Environment.TickCount64);
     }
-    void Key(int code,bool down,bool adapt) {
-        if(!KeyMap.ToVk.TryGetValue(code,out var vk))return;
-        if(down){
-            if(adapt&&(code==227||code==231))vk=code==227?162:163;
-            translated[code]=vk;keys.Add(code);
-        }else{
-            if(!keys.Remove(code))return;
-            if(translated.Remove(code,out int old))vk=old;
-        }
-        if(down&&vk==86&&(translated.ContainsValue(162)||translated.ContainsValue(163))&&board.PasteInExplorer())return;
+    void SendKey(int vk,bool down){
+        if(down&&vk==86&&keyboard.Control&&board.PasteInExplorer())return;
         PhysicalInput(ActionKind.Key,vk,down?1:0,KeyPacket(vk,down));
     }
     void Button(int code,bool down){
@@ -357,24 +349,31 @@ sealed partial class Input : IDisposable {
     void Scroll(double d,ref double frac,uint flag){
         frac+=Math.Clamp(d,-100,100)*120;int n=(int)frac;frac-=n;
         if(n==0)return;
-        PhysicalInput(flag==0x1000?ActionKind.Horizontal:ActionKind.Vertical,n,0,WheelPacket(n,flag));
+        Inject(WheelPacket(n,flag));
     }
     static NativeInput WheelPacket(int n,uint flag)=>new(){type=0,mouse=new(){flags=flag,data=unchecked((uint)n),extra=new UIntPtr(Signature)}};
     void ApplyInput(JsonObject e){
         if(!receiving)return;
+        if(e.S("action")=="scroll"||e.S("action")=="button"&&e.B("down")){
+            keyboard.PointerChord(SendKey);
+            if(!accepted)return;
+        }
         switch(e.S("action")){
-            case "key":Key(e.I("code"),e.B("down"),e.B("adapt")&&e.S("os")=="macOS");break;
+            case "key":keyboard.Key(e.I("code"),e.B("down"),e.B("adapt")&&e.S("os")=="macOS",SendKey);break;
             case "button":Button(e.I("code"),e.B("down"));break;
-            case "scroll":Scroll(e.D("dx"),ref residualX,0x1000);Scroll(e.D("dy"),ref residualY,0x0800);break;
+            case "scroll":RemoteScroll(e.D("dx"),e.D("dy"));break;
         }
     }
     void ReleaseAll(){
+        initialLanding=null;
+        remoteWheel=default;
+        keyboard.CancelTap();
         // Drop the route now. Send only outstanding releases when the user
         // desktop returns. A secure desktop never receives a synthetic event.
         if(!desktopReady){EndPairedPointer();SetCapture(false);return;}
         foreach(var c in buttons.ToArray())Button(c,false);
-        foreach(var c in keys.ToArray())Key(c,false,false);
-        buttons.Clear();keys.Clear();translated.Clear();EndPairedPointer();SetCapture(false);
+        keyboard.Release(SendKey);
+        buttons.Clear();EndPairedPointer();SetCapture(false);
     }
     void StopHooks(){
         accepted=false;

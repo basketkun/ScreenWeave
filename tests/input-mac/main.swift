@@ -217,6 +217,7 @@ print("PASS 100 cursor round trips, warp, balanced show/hide and source timeout"
 // Put the Windows fixture immediately to the right of the source and
 // exercise the real Rust router and ordered channel with fabricated events.
 let desk = state(source)
+sender.update(desk, needPaste:false)
 let from = desk.s("id")
 let to = state(destination).s("id")
 let screens = desk.o("layout").a("screens")
@@ -231,6 +232,58 @@ let row: [J] = ordered.map {
   screen["y"] = 0
   nextX += screen.i("w")
   return screen
+}
+// Two Windows displays above the Mac and Android. Preserve a partial
+// overlap on the first bottom edge, just as with displays of unequal width.
+do {
+  let above: [J] = ordered.enumerated().map { index, value in
+    var panel = value
+    panel["x"] = [225, 0, 1440, 1665][index]
+    panel["y"] = [960, 0, 0, 960][index]
+    return panel
+  }
+  let set = Native.send(source, ["op":"layout","screens":above,"source":from,"mouse":true,"keys":true])
+  check(set.b("ok"), "Windows above Mac")
+  let epoch = state(source).o("layout").s("epoch")
+  let limit = Date(timeIntervalSinceNow: 3)
+  while Date() < limit && state(destination).o("layout").s("epoch") != epoch { run(0.01) }
+  check(state(destination).o("layout").s("epoch") == epoch, "vertical layout applied")
+  while let event = sw_wait(source, 0) { sw_free(event) }
+  while let event = sw_wait(destination, 0) { sw_free(event) }
+  check(sw_input(source, 0, 600, 0, 0, -70, 0, 0) != 0 && !deliver("motion").isEmpty,
+        "enter Windows through Mac top")
+  sender.capture(true)
+  check(sampleMotion(600, 0, 0, 69) && state(source).b("remote"), "last Windows row")
+  let old = DispatchTime.now().uptimeNanoseconds
+  check(sampleMotion(600, 0, 0, 2) && !state(source).b("remote"), "one bottom push returns to Mac")
+  var returned = false
+  while let raw = sw_wait(source, 0) {
+    let event = Native.decode(raw)
+    if event.s("kind") != "capture" || event.b("enabled") { continue }
+    let (move, extra) = Store.returnEvents(event) { Native.decode(sw_wait(source, 2)) }
+    check(move.b("warp") && extra == nil && move.n("x") == 600 && move.n("y") == 1,
+          "return pair preserves the aligned Mac point")
+    sender.move(move)
+    returned = true
+    break
+  }
+  check(returned && sender.testHideCount == sender.testShowCount, "return reveals exactly one cursor")
+  _ = sampleMotion(600, 0, 0, -1)
+  usleep(7_000)
+  check(sampleMotion(600, 0, 0, -28, stamp:old) && !state(source).b("remote"), "no 7 ms re-entry")
+  check(!sampleMotion(600, 21, 0, 21, stamp:DispatchTime.now().uptimeNanoseconds),
+        "first fresh sample moves inward immediately")
+  check(sampleMotion(600, 0, 0, -48, stamp:DispatchTime.now().uptimeNanoseconds)
+        && !deliver("motion").isEmpty, "first deliberate push beyond the clipped Mac top")
+  sender.capture(true)
+  check(sampleMotion(600, 0, -725, 0) && sampleMotion(600, 0, 0, 90)
+        && state(source).b("remote"), "unconnected part of the bottom edge stays on Windows")
+  check(sampleMotion(600, 0, 126, 0) && sampleMotion(600, 0, 0, 1)
+        && !state(source).b("remote"), "slide to shared segment and return with one pixel")
+  sender.release()
+  receiver.release()
+  print("PASS clipped top reverse, unconnected segment, single-pixel return on the shared edge")
+  print("PASS vertical seam, single bottom push, delayed reversal at 7 ms, immediate local input")
 }
 let layout = Native.send(
   source,
@@ -271,13 +324,47 @@ check(sender.testEvents.isEmpty, "secure entry or revoked focus cancels thumb sh
 print("PASS local MX gestures, secure input, ordered modifier release and focus loss")
 // Simulate an absolute position left over from the opposite screen.
 // Do not post a real event or change the physical pointer in the fixture.
-func sampleMotion(_ x: Double, _ y: Double, _ dx: Int64, _ dy: Int64) -> Bool {
+func sampleMotion(_ x: Double, _ y: Double, _ dx: Int64, _ dy: Int64, stamp: UInt64? = nil) -> Bool {
   let event = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
                       mouseCursorPosition: CGPoint(x:x,y:y), mouseButton:.left)!
   event.setIntegerValueField(.mouseEventDeltaX, value:dx)
   event.setIntegerValueField(.mouseEventDeltaY, value:dy)
+  if let stamp { event.timestamp = stamp }
   return sender.intercept(.mouseMoved,event)
 }
+// A Windows-to-Mac return can leave a movement sampled before the warp
+// in Quartz's queue. Its physical delta may be large, but belongs to the
+// previous screen. An aligned event must not clear the time cutoff.
+let off: J = ["kind":"capture", "enabled":false]
+let warp: J = ["kind":"motion","warp":true,"x":1438,"y":425]
+let pair = Store.returnEvents(off) { warp }
+check(pair.0.b("warp") && pair.1 == nil, "return is one native operation")
+let lost = Store.returnEvents(off) { [:] }
+check(lost.0.s("kind") == "capture" && lost.1 == nil, "missing warp still releases")
+let revocation = Store.returnEvents(off) { ["kind":"release"] }
+check(revocation.0.s("kind") == "capture" && revocation.1?.s("kind") == "release", "revocation stays ordered")
+let lockPair = Store.returnEvents(off) { ["kind":"motion","warp":true,"login":true] }
+check(lockPair.1?.b("login") == true, "no merging into login session")
+let _ = Store.returnEvents(["kind":"motion"]) { fatalError("no lookahead on ordinary motion") }
+sender.capture(true)
+sender.testWarpSucceeds = false
+sender.move(warp)
+sender.testWarpSucceeds = true
+check(sender.testShowCount == sender.testHideCount && !state(source).b("remote"),
+      "a failed native warp must still reveal the local cursor")
+sender.move(["warp":true,"x":1417,"y":425])
+check(!sampleMotion(1431,425,32,0) && !state(source).b("remote"),
+      "unclipped desktop movement must follow the visible pointer")
+let beforeWarp = DispatchTime.now().uptimeNanoseconds
+sender.capture(true)
+sender.move(["warp":true,"x":1438,"y":425])
+_ = sampleMotion(1439,425,1,0)
+check(sampleMotion(1439,425,28,0,stamp:beforeWarp), "old motion never reaches visible cursor")
+check(!state(source).b("remote"), "late pre-warp motion bounced back to Windows")
+check(!sampleMotion(1423,425,-16,0,stamp:DispatchTime.now().uptimeNanoseconds)
+      && !state(source).b("remote"), "first inward movement stays local")
+check(!sampleMotion(1424,425,1,0,stamp:0), "unstamped device remains usable")
+print("PASS delayed pre-warp reverse at a shared edge and immediate inward movement")
 // A queued event close to the old edge is more subtle than a jump across
 // the desktop. Its absolute coordinate disagrees with physical travel.
 sender.move(["warp":true,"x":1427,"y":425])
@@ -288,7 +375,14 @@ check(!sampleMotion(1439, 5, 0, 1), "stale absolute position after return")
 check(sampleMotion(1439, 426, 11, 0) || sampleMotion(1439, 426, 11, 0), "cross to remote screen")
 check(sampleMotion(2, 426, 3, 0), "captured delta before native hide")
 check(state(source).b("remote"), "old absolute event cannot bounce during capture")
-check(!deliver("motion").isEmpty, "remote entry")
+// The receiver can coalesce the first two moves or deliver them separately.
+// Check the actual final position before isolating the keyboard assertions.
+let entryMotion = deliver("motion")
+check([8.0,11.0].contains(entryMotion.n("x")) && entryMotion.n("y") == 426,
+      "remote entry is on the expected row")
+let settledMotion = entryMotion.n("x") == 8 ? deliver("motion") : entryMotion
+check(settledMotion.n("x") == 11 && settledMotion.n("y") == 426,
+      "captured follow-up reaches its exact position before keyboard test")
 sender.capture(true)
 clear()
 let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!
@@ -486,6 +580,28 @@ do {
   until("preparation queue drains") { rejectedJobs == 5 }
   print("PASS bounded background file preparation shared with in-app drops")
   check(state(source).a("transfers").isEmpty && state(destination).a("transfers").isEmpty, "stale click sends nothing")
+
+  // A list query has a real payload even when no files are selected.
+  // Older hosts silently close an unrecognised request. No other error,
+  // empty device list or selection is a reason to try a second time.
+  let list = FinderChannel.listRequest
+  check(list == Data([0]) && FinderChannel.isListRequest(list)
+        && FinderChannel.isListRequest(Data())
+        && !FinderChannel.isListRequest(try! JSONEncoder().encode(picks[0])),
+        "old and new listings are distinct from file selections")
+  var requests = [Data]()
+  let encoded = try JSONEncoder().encode(real)
+  let compatible = FinderChannel.queryTargets { bytes in
+    requests.append(bytes)
+    return bytes.isEmpty ? encoded : Data()
+  }
+  check(compatible == real && requests == [list,Data()], "older host gets one path-free fallback")
+  for reply: Data? in [nil,Data("[]".utf8),Data([1])] {
+    requests.removeAll()
+    let result = FinderChannel.queryTargets { requests.append($0); return reply }
+    check(result.isEmpty && requests == [list], "no retries on failure or empty device list")
+  }
+  print("PASS explicit Finder lookup, legacy host fallback and no file resubmission")
 
   // Use the exact server, codec, socket credentials and menu action under test.
   // Never register or enable an extension in the current Finder session.

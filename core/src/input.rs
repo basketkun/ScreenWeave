@@ -21,6 +21,9 @@ pub(crate) struct InputHealth {
     pub clipped_edges: u64,
     pub handoffs: u64,
     pub confirmed: u64,
+    pub superseded: u64,
+    pub last_ack_us: u32,
+    pub max_ack_us: u32,
     pub timeouts: u64,
     pub busy_returns: u64,
     pub hook_repairs: u64,
@@ -89,6 +92,13 @@ impl DeferredButtons {
             self.0.swap(0, Ordering::AcqRel)
         }
     }
+}
+// One timer per motion burst. Only the newest absolute position is ever
+// corrected. A new focus, an ordered button or a release cancels the old tail.
+#[derive(Clone, Copy)]
+pub(crate) struct MotionTail {
+    pub seq: u64,
+    pub due: Instant,
 }
 pub(crate) struct EdgeWait {
     pub due: Instant,
@@ -201,8 +211,7 @@ pub struct Router {
     pub suppress: BTreeSet<i32>,
     pub buttons: BTreeSet<i32>,
     pub clip_transition: Option<(Id, Id, Instant)>,
-    pub last_move: Option<Instant>,
-    pub final_move: bool,
+    pub(crate) motion_tail: Option<MotionTail>,
     pub cursor_locked: bool,
     scroll_down: bool,
     pub(crate) edge_wait: Option<EdgeWait>,
@@ -396,7 +405,6 @@ impl State {
             || !self.may_leave_screen()
             || self.router.at != Some(wait.from)
             || wait.epoch != layout.epoch
-            || self.router.pending.is_some()
         {
             return;
         }
@@ -481,7 +489,7 @@ impl State {
         if action == "button" {
             self.router.button_seq = self.router.seq;
             self.router.last_button = Some(Instant::now());
-            self.router.final_move = false;
+            self.router.motion_tail = None;
         }
         let fast = fast
             && !self
@@ -525,11 +533,40 @@ impl State {
         if fast {
             if let Ok(bytes) = serde_json::to_vec(&m) {
                 if link.conn.send_datagram(bytes.into()).is_ok() {
+                    // A lost final datagram should not wait for the 160ms
+                    // housekeeping tick. Do not queue a timer for each report.
+                    let due = Instant::now() + Duration::from_millis(24);
+                    let seq = self.router.seq;
+                    self.router
+                        .motion_tail
+                        .get_or_insert(MotionTail { seq, due })
+                        .due = due;
                     return true;
                 }
             }
         }
+        if action == "move" {
+            self.router.motion_tail = None;
+        }
         link.send(m)
+    }
+    fn flush_motion_tail(&mut self) {
+        if self.router.motion_tail.take().is_some()
+            && self.source()
+            && self.saved.layout.mouse
+            && self.router.remote(self)
+            && self.can_input(self.router.focus_id(self))
+        {
+            self.emit("move", 0, false, 0., 0., false);
+        }
+    }
+    pub(crate) fn finish_motion_tail(&mut self, seq: u64) -> Option<Instant> {
+        let tail = self.router.motion_tail.filter(|t| t.seq == seq)?;
+        if tail.due > Instant::now() {
+            return Some(tail.due);
+        }
+        self.flush_motion_tail();
+        None
     }
     fn pixel(&self, s: &Screen, p: Point) -> Option<Point> {
         self.displays
@@ -671,7 +708,7 @@ impl State {
         if hit.crossed && destination != &l.screens[index].node {
             let delay = self.saved.prefs.edge_delay_ms;
             if self.router.cursor_locked || delay != 0 {
-                if !self.router.cursor_locked && self.router.pending.is_none() {
+                if !self.router.cursor_locked {
                     let wake = !self.can_input(destination);
                     let login = self.edge_session(destination);
                     // Sliding along an edge to another device starts a fresh timer.
@@ -778,14 +815,18 @@ impl State {
         let next = &self.saved.layout.screens[hit.index];
         let to = next.node.clone();
         let changed = hit.crossed && from != to;
-        if changed && self.router.pending.is_some() {
-            return true;
-        }
+        // A new deliberate crossing supersedes an unconfirmed entry. The
+        // ordered leave cancels its native token, and incrementing focus
+        // below makes a late acknowledgement harmless. Never replay motion
+        // after waiting for a slow or disconnected intermediate display.
         let next = next.clone();
         if hit.crossed {
             self.router.seam_return = SeamReturn::new(&self.saved.layout.screens, source, hit);
         }
         if changed {
+            if self.router.pending.take().is_some() {
+                self.input_health.superseded += 1;
+            }
             if remote {
                 self.emit("leave", 0, false, 0., 0., false);
             } else {
@@ -804,8 +845,7 @@ impl State {
                     self.router.clip_transition = Some((origin, to.clone(), Instant::now()))
                 }
             }
-            self.router.last_move = None;
-            self.router.final_move = false;
+            self.router.motion_tail = None;
         }
         self.router.at = Some(hit.index);
         self.router.position = hit.point;
@@ -830,8 +870,6 @@ impl State {
             }
         } else {
             self.emit("move", 0, false, 0., 0., true);
-            self.router.last_move = Some(Instant::now());
-            self.router.final_move = true;
         }
         // The focus changes at pointer frequency. Do not rebuild settings,
         // enumerate network adapters or re-register OS hooks on a crossing.
@@ -1319,13 +1357,18 @@ impl State {
             && (self.router.focus_id(self) == id || self.router.last_key_target == id)
         {
             if let Some(t) = self.router.pending.take() {
+                let elapsed = t.elapsed().as_micros().min(u32::MAX as u128) as u32;
                 self.input_health.confirmed += 1;
+                self.input_health.last_ack_us = elapsed;
+                self.input_health.max_ack_us = self.input_health.max_ack_us.max(elapsed);
+                // QUIC datagrams can overtake the ordered enter message.
+                // Reconcile the latest position as soon as the receiver is
+                // ready, without replaying intermediate motion or buttons.
+                self.flush_motion_tail();
                 if self.router.latencies.len() == 4096 {
                     self.router.latencies.drain(..2048);
                 }
-                self.router
-                    .latencies
-                    .push(t.elapsed().as_micros().min(u32::MAX as u128) as u32);
+                self.router.latencies.push(elapsed);
             }
         }
     }
@@ -1362,17 +1405,6 @@ impl State {
         }
         if !self.source() {
             return;
-        }
-        if self.router.final_move
-            && self
-                .router
-                .last_move
-                .is_some_and(|t| t.elapsed() > Duration::from_millis(35))
-        {
-            if self.router.remote(self) {
-                self.emit("move", 0, false, 0., 0., false);
-            }
-            self.router.final_move = false;
         }
         if self
             .router
