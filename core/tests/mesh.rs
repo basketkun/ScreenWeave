@@ -2468,6 +2468,23 @@ fn windows_pointer_must_land_before_ack_and_blocked_entry_releases_only_its_rout
     let active = b.event("native_enter")["token"].clone();
     assert_eq!(op("native_confirm", &active)["ok"], true);
     a.wait("new entry accepted", |v| v["remote"] == true);
+    // A Windows activation gap after a successful landing is local feedback.
+    // It must not revoke control or invalidate the existing native lease.
+    for result in [
+        "target_changed",
+        "input_delayed",
+        "input_refused",
+        "position_mismatch",
+        "position_restored",
+    ] {
+        b.cmd(json!({"op":"pointer_recovery","result":result}));
+        assert_eq!(a.view()["remote"], true);
+        assert_eq!(b.view()["can_receive"], true);
+    }
+    assert!(b
+        .engine
+        .command(json!({"op":"pointer_recovery","result":"unknown"}))
+        .is_err());
     assert_eq!(op("native_reject", &active)["edge"], false);
     a.wait("stuck after entry", |v| v["remote"] == false);
     assert_eq!(b.view()["active"], true);

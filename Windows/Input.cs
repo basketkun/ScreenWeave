@@ -305,9 +305,13 @@ sealed partial class Input : IDisposable {
     }
     void RawKey(int vk,bool down)=>Inject(KeyPacket(vk,down));
     void PhysicalInput(ActionKind kind,int code,int value,NativeInput packet,IntPtr window=default){
+        // Never deliver a fresh click or wheel to an unverified location.
+        // A release always gets through to the original writer or its reset.
+        bool fresh=kind==ActionKind.Button&&value==1||kind is ActionKind.Vertical or ActionKind.Horizontal;
+        if(fresh&&pointerWriter!=null&&!PositionSafe()){DropAction(InputResult.TargetChanged);return;}
         var sent=ForwardAdmin(kind,code,value,window);
         if(sent==null)Inject(packet);
-        else if(!sent.Value&&accepted)RejectPointer(routeToken,IntPtr.Zero,false,default,Environment.TickCount64);
+        else if(sent!=InputResult.Applied)DropAction(sent.Value);
     }
     void SendKey(int vk,bool down){
         if(down&&vk==86&&keyboard.Control&&board.PasteInExplorer())return;
@@ -325,8 +329,9 @@ sealed partial class Input : IDisposable {
     void ApplyInput(JsonObject e){
         if(!receiving)return;
         if(e.S("action")=="scroll"||e.S("action")=="button"&&e.B("down")){
+            int generation=actionGeneration;
             keyboard.PointerChord(SendKey);
-            if(!accepted)return;
+            if(!accepted||actionGeneration!=generation)return;
         }
         switch(e.S("action")){
             case "key":keyboard.Key(e.I("code"),e.B("down"),e.B("adapt")&&e.S("os")=="macOS",SendKey);break;

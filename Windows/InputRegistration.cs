@@ -77,6 +77,16 @@ static class InputRegistration {
             &&definition.Settings.AllowDemandStart&&!definition.Settings.Hidden;
     }
 #if !SW_INPUT_HOST
+    internal static bool BelongsTo(string desktop){
+        // Only show the foreground upgrade choice for the bound installation.
+        // The actual installer always performs full validation after consent.
+        try{
+            if(!File.Exists(Approval)||new FileInfo(Approval).Length>65536)return false;
+            var lines=File.ReadAllLines(Approval);
+            return lines.Length==6&&lines[0]=="ScreenWeave.Input.v1"&&lines[1]==Sid
+                &&string.Equals(lines[2],desktop,StringComparison.OrdinalIgnoreCase);
+        }catch{return false;}
+    }
     internal static void Start(){
         using var self=Process.GetCurrentProcess();
         if(self.SessionId<=0)throw new UnauthorizedAccessException();

@@ -24,7 +24,11 @@ else
     if [[ -x "$strip" ]]; then "$strip" --strip-unneeded "$dest/libscreenweave.so"; fi
   done
 fi
-COPYFILE_DISABLE=1 tar -czf ".build/$kind-src.tgz" --exclude='.DS_Store' --exclude='*/bin' --exclude='*/obj' --exclude='*/build' --exclude='*/.gradle' --exclude='*/.kotlin' --exclude='local.properties' "$kind" "scripts/build-$kind.ps1" docs/THIRD-PARTY-LICENSES.txt
+set -- "$kind" "scripts/build-$kind.ps1" docs/THIRD-PARTY-LICENSES.txt
+if [[ "$kind" == Windows ]]; then
+  set -- "$@" tests/activation_win.py tests/input-win/Activation.cs
+fi
+COPYFILE_DISABLE=1 tar -czf ".build/$kind-src.tgz" --exclude='.DS_Store' --exclude='*/bin' --exclude='*/obj' --exclude='*/build' --exclude='*/.gradle' --exclude='*/.kotlin' --exclude='local.properties' "$@"
 ssh -o BatchMode=yes "$host" "powershell.exe -NoProfile -NonInteractive -Command \"New-Item -ItemType Directory -Path '$remote' -Force | Out-Null\""
 scp -q ".build/$kind-src.tgz" "$host:$remote/$kind-src.tgz"
 ssh -o BatchMode=yes "$host" "cmd /d /c \"cd /d $remote && tar -xzf $kind-src.tgz && powershell.exe -ExecutionPolicy Bypass -NoProfile -NonInteractive -File scripts/build-$kind.ps1\""

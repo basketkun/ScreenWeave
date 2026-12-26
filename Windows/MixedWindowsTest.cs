@@ -39,6 +39,12 @@ sealed partial class Input {
             yield return (Make(ActionKind.Position,175,340,to),to,to,Receipt.Applied);
             yield return (Make(ActionKind.Button,1,0,to),to,to,Receipt.Applied);
             yield return (Make(ActionKind.Vertical,120,0,to),to,to,Receipt.Applied);
+            // Activation can have no foreground window for one sample.
+            // No event may be delivered into the gap, and the grip survives.
+            yield return (Make(ActionKind.Button,1,1,to),from,to,Receipt.Applied);
+            yield return (Make(ActionKind.CheckedPosition,177,345,to),default,to,Receipt.Skipped);
+            yield return (Make(ActionKind.CheckedPosition,178,346,to),to,to,Receipt.Applied);
+            yield return (Make(ActionKind.Button,1,0,to),to,to,Receipt.Applied);
             yield return (Make(ActionKind.Button,1,1,to),to,TestDesktop.Restricted,Receipt.Skipped);
             yield return (default,to,to,Receipt.Skipped);
         }
@@ -55,7 +61,7 @@ sealed partial class Input {
             if(!receiver.Apply(packet)||receiver.Result!=step.expected)return false;
             if(NeedsReceipt(packet.Kind))pipe.WriteByte((byte)receiver.Result);
         }
-        return desktop.events.Count==20;
+        return desktop.events.Count==32;
     }
     internal static bool MixedWindowsSelfTest(){
         var normal=TestDesktop.Normal;var admin=TestDesktop.Admin;
@@ -99,6 +105,28 @@ sealed partial class Input {
                     desk.capture=default;
                 }
             }
+        }
+        // Start the drag from an inactive window and let Windows report
+        // a transient NULL foreground. No click may reach another process.
+        foreach(var dest in new[]{normal,admin}){
+            desk.Front=dest==admin?normal:admin;
+            desk.hit=dest;
+            if(!Button(dest,true)||!Is(down))return false;
+            desk.Front=default;
+            if(!Move(dest)||receiver.Result!=Receipt.Skipped||!Is())return false;
+            desk.Front=desk.capture=dest;
+            if(!Move(dest)||!Button(dest,false)||!Is(motion,up))return false;
+            desk.capture=default;
+            if(!Button(dest,true)||!Is(down))return false;
+            desk.Front=default;
+            if(!Button(dest,false)||!Is(up))return false;
+            desk.Front=dest;
+            if(!Button(dest,false)||!Is())return false;
+            if(!Button(dest,true)||!Is(down))return false;
+            desk.Front=TestDesktop.Restricted;
+            if(!Move(dest)||!Is(up))return false;
+            desk.Front=dest;
+            if(!Button(dest,false)||!Is())return false;
         }
         desk.Front=admin;desk.hit=admin;
         if(!Button(admin,true))return false;

@@ -146,19 +146,24 @@ sealed partial class Input {
         var window=entry?GetForegroundWindow():IntPtr.Zero;
         bool prior=GetCursorPos(out var before);
         if(!prior&&!CheckDesktop())return false;
-        bool sent=MoveRemote(x,y,true);
+        var result=MoveRemote(x,y,true);
+        bool sent=result==InputResult.Applied;
         bool stationary=prior&&!At(before,x,y);
-        for(int i=0;i<3;i++){
+        // Only the first handoff can delay the input loop for a read-back.
+        // Once admitted, the next real motion rechecks an uncertain result.
+        for(int i=0;i<(entry?3:1);i++){
             if(i!=0)Thread.Sleep(i==1?1:8);
             if(!GetCursorPos(out var actual)){stationary=false;break;}
             if(sent&&At(actual,x,y)){
                 if(entry&&pointerWriter!=null&&prior&&!At(before,x,y)&&HigherForeground(window))adminLanded=true;
+                if(motionCheck.Confirm())Report("position_restored");
                 lastVerified=Environment.TickCount64;return true;
             }
             stationary&=Same(before,actual);
             if(!sent)break;
         }
-        if(CheckDesktop())RejectPointer(token,window,stationary,before,start);
+        if(!entry)MissedMotion(result,start);
+        else if(CheckDesktop())RejectPointer(token,window,stationary,before,start);
         return false;
     }
 
@@ -170,7 +175,7 @@ sealed partial class Input {
             if(e["x"]==null||e["y"]==null||!engine.Send(new{op="native_probe",token}).B("ok"))return;
             pairedPointer=e.B("paired_pointer");
             pointerWriter=pairedPointer?adminLink:null;
-            requestedPoint=null;
+            requestedPoint=attemptedPoint=null;motionCheck=default;
             if(!VerifiedMove(token,e.D("x"),e.D("y"),true))return;
         }
         accepted=engine.Send(new{op="native_confirm",token,admin_landing=adminLanded}).B("ok");
@@ -182,9 +187,12 @@ sealed partial class Input {
     }
     void ReceiveMotion(double x,double y){
         if(LandedAlready(ref initialLanding,x,y))return;
-        if(Environment.TickCount64-lastVerified>=120){
-            VerifiedMove(routeToken,x,y,false);
-        }else if(!MoveRemote(x,y))RejectPointer(routeToken,IntPtr.Zero,false,default,Environment.TickCount64);
+        long now=Environment.TickCount64;
+        if(motionCheck.Due(now,lastVerified))VerifiedMove(routeToken,x,y,false);
+        else{
+            var result=MoveRemote(x,y);
+            if(result!=InputResult.Applied)MissedMotion(result,now);
+        }
     }
     internal static bool LandingSelfTest(){
         (double x,double y)? first=(-18,260);

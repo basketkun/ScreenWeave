@@ -242,6 +242,11 @@ sealed partial class Input {
             bool drag=heldButtons.Count!=0;
             var focus=desktop.Front;
             var target=desktop.Target(msg.Kind,drag);
+            // GetForegroundWindow may briefly return NULL on activation.
+            // During an existing same-owner drag discard that motion only.
+            // A real release, a changed owner or a desktop switch still clears.
+            if(msg.Kind==ActionKind.Position&&drag&&!focus.Present&&SameOwner(last.Pid,msg.Owner)
+                &&(!target.Present||SameOwner(target.Pid,last.Pid)))return true;
             if(!focus.Present||!target.Present||!MatchesTarget(msg,target.Window,target.Pid,last.Pid,drag)){
                 Clear();return true;
             }
@@ -250,7 +255,9 @@ sealed partial class Input {
                 ||focus!=target&&focus!=front&&desktop.Inspect(focus)==WindowAccess.Denied){
                 Clear();return true;
             }
-            if(desktop.Front!=focus||desktop.Target(msg.Kind,drag)!=target){
+            var current=desktop.Front;
+            if(current!=focus||desktop.Target(msg.Kind,drag)!=target){
+                if(!current.Present&&drag&&msg.Kind==ActionKind.Position&&SameOwner(last.Pid,msg.Owner))return true;
                 Clear();return true;
             }
             last=target;front=focus;

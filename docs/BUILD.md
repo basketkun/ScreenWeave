@@ -37,7 +37,11 @@ Rust 核心在 `core/src`。桌面与 Android 共用显示器几何、角色、�
 
 ## Windows 的输入权限和桌面切换
 
-[Windows 的输入完整性限制](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)可能使普通应用无法操作管理员窗口。接收端检查首次移动的实际位置，长会话定期复查。遇阻时收回当前设备的输入，短暂阻止同一次推边造成的连续重试。保留其他设备、配对和传输。恢复后不重放旧输入。
+[Windows 的输入完整性限制](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)可能使普通应用无法操作管理员窗口。接收端严格核对首次落点，长会话定期复查。首次无法落点、持续无法移动或键鼠组件断开时收回当前设备的输入，短暂阻止同一次推边造成的连续重试。保留其他设备、配对和传输。恢复后不重放旧输入。
+
+窗口切换时 [GetForegroundWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow) 可能短暂返回空值，[GetGUIThreadInfo](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getguithreadinfo) 也可能返回无效窗口句柄。已接管后分别处理目标变化、回执迟到、输入被拒和连接中断。前三种情况不因单次失败就交回指针。无法完成的按键和滚轮操作按顺序释放，不转投新窗口。拖动期间短暂丢失前台时只跳过无法确认的移动，继续检查桌面和窗口所有者。
+
+一次移动未能确认后，按实际移动复查，间隔至少 40 毫秒。连续至少 3 次失败且历时至少 180 毫秒才判定为持续受阻。成功后清零，间隔超过 300 毫秒的错误分别计数。等待确认期间，管理员键鼠组件只在实际指针到达请求位置后接收新的点击和滚动。静止不触发重试。检查不会给正常移动添加等待。
 
 [Mouse Without Borders](https://learn.microsoft.com/en-us/windows/powertoys/mouse-without-borders)提供系统服务模式。[PowerToys 的启动代码](https://github.com/microsoft/PowerToys/blob/main/src/runner/auto_start_helper.cpp)演示了按账户登记任务。屏间采用 Windows 的[交互账户安全上下文](https://learn.microsoft.com/en-us/windows/win32/taskschd/security-contexts-for-running-tasks)，只在当前用户明确选择持续允许后登记固定动作。任务没有触发器。组件由桌面程序按需请求，在当前登录会话内运行，退出即停。它不接收命令行路径或自定义命令，不保存密码，不安装系统服务。见[安全边界](../SECURITY.md)。
 
@@ -132,7 +136,7 @@ python3 scripts/package.py --mac-source-only
 发布时只递增有改动的平台构建号。Android 使用 versionCode，Windows 使用 FileVersion 末位，Mac 使用主应用的 CFBundleVersion。访达扩展在构建时继承主应用的版本号和构建号。确认平台包和源码包均已生成，在发布机上用独立的更新签名密钥生成清单。该密钥应只允许当前用户读取，保存在源码目录之外。示例使用与客户端内置公钥匹配的密钥路径。
 
 ```sh
-python3 scripts/sign-preview.py v0.3.5-preview.8 'Windows 支持持续允许管理员窗口控制，同一版本重开后自动恢复，修复短暂卡顿导致授权中断。' --key "$SCREENWEAVE_UPDATE_KEY"
+python3 scripts/sign-preview.py v0.3.5-preview.9 'Windows 修复点击管理员窗口时指针跳回来源设备的问题。系统确认框仍由本机操作。' --key "$SCREENWEAVE_UPDATE_KEY"
 ```
 
 将生成的 `updates/preview.json` 提交到主分支。它包含源码包的哈希，故不放进该源码压缩包。预览附件包括两份 Windows 包、两份安卓包、`ScreenWeave-Source.zip` 和只覆盖这五项的 `SHA256SUMS.txt`。确认发布附件和签名清单一致，任何文件重建后都要重新校验和签名。密钥、用户配置、设备身份与本地构建目录均不得上传。

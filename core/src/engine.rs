@@ -489,6 +489,12 @@ impl Engine {
                 // Only fixed status codes cross the local diagnostics port.
                 // No application, window, cursor or key data is retained.
                 match v["result"].as_str() {
+                    Some("target_changed") => health.target_changes += 1,
+                    Some("input_delayed") => health.input_delays += 1,
+                    Some("input_refused") => health.input_refusals += 1,
+                    Some("writer_lost") => health.writer_losses += 1,
+                    Some("position_mismatch") => health.position_mismatches += 1,
+                    Some("position_restored") => health.position_recoveries += 1,
                     Some("attempt") => health.recovery_attempts += 1,
                     Some("fallback") => health.recovery_fallbacks += 1,
                     Some("confirmed") => health.recovery_confirmed += 1,

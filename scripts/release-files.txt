@@ -92,6 +92,7 @@ Windows/MonitorIdentity.cs
 Windows/MousePanel.cs
 Windows/MouseProfiles.cs
 Windows/MouseRouter.cs
+Windows/PointerContinuity.cs
 Windows/PointerDispatch.cs
 Windows/PointerLanding.cs
 Windows/Program.cs
@@ -196,6 +197,7 @@ scripts/test-idle-win.sh
 scripts/test-input-mac.sh
 scripts/test-update-win.ps1
 scripts/update-windows-local.ps1
+tests/activation_win.py
 tests/agent_codex.py
 tests/agent_mcp.py
 tests/android_crossings.py
@@ -213,6 +215,7 @@ tests/idle-win/ClipProbe.cs
 tests/idle-win/IdleBench.cs
 tests/idle_android.py
 tests/input-mac/main.swift
+tests/input-win/Activation.cs
 tests/mac_windows.py
 tests/package_preview.py
 tests/update_mac.py

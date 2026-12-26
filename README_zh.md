@@ -7,14 +7,14 @@
 键鼠、剪贴板和文件在局域网内直接加密传输。**无需注册账号，不经过云端，Android 免 Root，基于 Apache-2.0 免费开源。**
 
 <p align="center">
-  <a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.8"><img alt="版本：v0.3.5-preview.8" src="https://img.shields.io/badge/release-v0.3.5--preview.8-2ea44f"></a>
+  <a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.9"><img alt="版本：v0.3.5-preview.9" src="https://img.shields.io/badge/release-v0.3.5--preview.9-2ea44f"></a>
   <a href="LICENSE"><img alt="许可证：Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <img alt="平台：Windows、macOS、Android" src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Android-informational">
   <img alt="核心：Rust" src="https://img.shields.io/badge/core-Rust-dea584">
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.8">⬇ 下载 0.3.5 预览版 8</a></b> ·
+  <b><a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.9">⬇ 下载 0.3.5 预览版 9</a></b> ·
   <a href="README.md">English</a> ·
   <a href="#为什么选择屏间">为什么选择屏间</a> ·
   <a href="#功能">功能</a> ·
@@ -27,19 +27,19 @@
 
 ![屏间的屏幕排列：两块 Windows 屏幕分居 Mac 左右，Android 平板位于上方](docs/previews/desktop.png)
 
-> **0.3.5 预览版 8**　Windows 可以记住管理员窗口控制授权。在首页选「持续允许」，本机确认一次，同一版本下次启动会自动恢复。可在「键盘与鼠标」中关闭或移除。已用预览版 7 的 Mac 和安卓设备无需更新。
+> **0.3.5 预览版 9**　修复 Windows 点击管理员窗口时指针跳回另一台电脑的问题。使用「持续允许」的用户请在 Windows 本机确认一次更新后的键鼠组件。重开同一版本会自动恢复。已用预览版 8 的 Mac 和安卓设备无需更新。
 
 | 首次下载 | 官方 | 加速一 | 加速二 |
 | --- | --- | --- | --- |
-| Android 电视 · 7+ | [GitHub](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.8/ScreenWeave-Android-TV.apk) | [gh-proxy.com](https://gh-proxy.com/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.8/ScreenWeave-Android-TV.apk) | [ghproxy.net](https://ghproxy.net/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.8/ScreenWeave-Android-TV.apk) |
-| 安卓手机和平板 · 9+ | [GitHub](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.8/ScreenWeave-Android-arm64.apk) | [gh-proxy.com](https://gh-proxy.com/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.8/ScreenWeave-Android-arm64.apk) | [ghproxy.net](https://ghproxy.net/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.8/ScreenWeave-Android-arm64.apk) |
-| Windows 安装版 | [GitHub](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.8/ScreenWeave-Setup.exe) | [gh-proxy.com](https://gh-proxy.com/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.8/ScreenWeave-Setup.exe) | [ghproxy.net](https://ghproxy.net/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.8/ScreenWeave-Setup.exe) |
-| Windows 便携版 | [GitHub](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.8/ScreenWeave-Windows-x64.zip) | [gh-proxy.com](https://gh-proxy.com/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.8/ScreenWeave-Windows-x64.zip) | [ghproxy.net](https://ghproxy.net/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.8/ScreenWeave-Windows-x64.zip) |
-| macOS 源码 | [GitHub](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.8/ScreenWeave-Source.zip) | [gh-proxy.com](https://gh-proxy.com/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.8/ScreenWeave-Source.zip) | [ghproxy.net](https://ghproxy.net/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.8/ScreenWeave-Source.zip) |
+| Android 电视 · 7+ | [GitHub](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.9/ScreenWeave-Android-TV.apk) | [gh-proxy.com](https://gh-proxy.com/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.9/ScreenWeave-Android-TV.apk) | [ghproxy.net](https://ghproxy.net/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.9/ScreenWeave-Android-TV.apk) |
+| 安卓手机和平板 · 9+ | [GitHub](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.9/ScreenWeave-Android-arm64.apk) | [gh-proxy.com](https://gh-proxy.com/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.9/ScreenWeave-Android-arm64.apk) | [ghproxy.net](https://ghproxy.net/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.9/ScreenWeave-Android-arm64.apk) |
+| Windows 安装版 | [GitHub](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.9/ScreenWeave-Setup.exe) | [gh-proxy.com](https://gh-proxy.com/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.9/ScreenWeave-Setup.exe) | [ghproxy.net](https://ghproxy.net/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.9/ScreenWeave-Setup.exe) |
+| Windows 便携版 | [GitHub](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.9/ScreenWeave-Windows-x64.zip) | [gh-proxy.com](https://gh-proxy.com/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.9/ScreenWeave-Windows-x64.zip) | [ghproxy.net](https://ghproxy.net/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.9/ScreenWeave-Windows-x64.zip) |
+| macOS 源码 | [GitHub](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.9/ScreenWeave-Source.zip) | [gh-proxy.com](https://gh-proxy.com/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.9/ScreenWeave-Source.zip) | [ghproxy.net](https://ghproxy.net/https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.9/ScreenWeave-Source.zip) |
 
 旧版请先手动升级一次。以后打开「设备与权限 → 软件更新」，电视在首页选「软件更新」。默认从 GitHub 检查，有新版才提示，点击后才下载。可在更新设置中开启「国内加速」。
 
-两个加速站均为第三方，访问情况随网络变化。应用内会校验签名和文件。首次从浏览器下载请用[官方校验表](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.8/SHA256SUMS.txt)核对 SHA-256。
+两个加速站均为第三方，访问情况随网络变化。应用内会校验签名和文件。首次从浏览器下载请用[官方校验表](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.9/SHA256SUMS.txt)核对 SHA-256。
 
 ## 为什么选择屏间
 

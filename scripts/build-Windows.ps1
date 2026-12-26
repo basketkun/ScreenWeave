@@ -5,6 +5,14 @@ Set-Location $root
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $env:DOTNET_CLI_TELEMETRY_OPTOUT="1"
 $env:DOTNET_NOLOGO="1"
+# Exercise the actual event handlers before publishing when Python is available.
+# Never launch the Store shortcut. The packaged self-test also runs without Python.
+$python=Get-Command python.exe -CommandType Application -All -ErrorAction SilentlyContinue |
+    Where-Object { $_.Source -notlike '*\Microsoft\WindowsApps\*' } | Select-Object -First 1
+if($python){
+    & $python.Source -I -B (Join-Path $root 'tests\activation_win.py')
+    if($LASTEXITCODE){throw 'Windows pointer activation regression'}
+}
 $build=Join-Path $root 'Windows\ScreenWeave.Desktop.csproj'
 # The release includes .NET. Keep WPF untrimmed and build into a private,
 # clean output directory so incrementally built files cannot enter a release.

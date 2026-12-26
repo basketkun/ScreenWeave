@@ -62,6 +62,7 @@ sealed class Program : Application {
             var pointerDispatch=Input.PointerDispatchSelfTest();
             var sharedKeyboard=SharedKeyboard.SelfTest();
             var pointerLanding=Input.LandingSelfTest();
+            var pointerContinuity=Input.ContinuitySelfTest();
             var pointerRecovery=Input.RecoverySelfTest();
             var adminInput=Input.AdminSelfTest();
             var pairedLink=Input.AdminLinkSelfTest();
@@ -84,8 +85,8 @@ sealed class Program : Application {
             var explorerSend=ExplorerSend.SelfTest();
             var deviceShortcuts=DeviceShortcuts.SelfTest(temp.FullName);
             var filePreparation=FilePreparation.SelfTest();
-            var success=autoRestore&&inputComponent&&backpressure&&mixedWindows&&pointerDispatch&&sharedKeyboard&&pairedLink&&adminInput&&pointerRecovery&&pointerLanding&&loginStartup&&filePreparation&&deviceShortcuts&&explorerSend&&fileInbox&&localConfig&&updates&&inputLoop&&radio&&mouseProfiles&&safe&&monitorIds&&KeyMap.FromVk[67]==6&&KeyMap.ToVk[25]==86&&state.O("layout").A("screens").Count()==ds.Count;
-            File.WriteAllText(file,JsonSerializer.Serialize(new{success,autoRestore,inputComponent,backpressure,mixedWindows,pointerDispatch,sharedKeyboard,pairedLink,adminInput,pointerRecovery,pointerLanding,loginStartup,explorerSend,deviceShortcuts,filePreparation,fileInbox,safe,monitorIds,mouseProfiles,inputLoop,independentInput,buttonRecovery,localConfig,updates,radio,session=Process.GetCurrentProcess().SessionId,displays=ds.Select(d=>new{d.w,d.h,d.x,d.y,d.rotation,d.scale,mirror=d.mirrors.Length}),mapped=KeyMap.ToVk.Count}));
+            var success=pointerContinuity&&autoRestore&&inputComponent&&backpressure&&mixedWindows&&pointerDispatch&&sharedKeyboard&&pairedLink&&adminInput&&pointerRecovery&&pointerLanding&&loginStartup&&filePreparation&&deviceShortcuts&&explorerSend&&fileInbox&&localConfig&&updates&&inputLoop&&radio&&mouseProfiles&&safe&&monitorIds&&KeyMap.FromVk[67]==6&&KeyMap.ToVk[25]==86&&state.O("layout").A("screens").Count()==ds.Count;
+            File.WriteAllText(file,JsonSerializer.Serialize(new{success,pointerContinuity,autoRestore,inputComponent,backpressure,mixedWindows,pointerDispatch,sharedKeyboard,pairedLink,adminInput,pointerRecovery,pointerLanding,loginStartup,explorerSend,deviceShortcuts,filePreparation,fileInbox,safe,monitorIds,mouseProfiles,inputLoop,independentInput,buttonRecovery,localConfig,updates,radio,session=Process.GetCurrentProcess().SessionId,displays=ds.Select(d=>new{d.w,d.h,d.x,d.y,d.rotation,d.scale,mirror=d.mirrors.Length}),mapped=KeyMap.ToVk.Count}));
             return success?0:1;
         }catch(Exception e){File.WriteAllText(file,e.ToString());return 2;}
         finally{try{temp.Delete(true);}catch{}}
@@ -102,7 +103,7 @@ sealed class Program : Application {
         var content=UI.Stack();content.Margin=new(24);
         content.Children.Add(UI.Text("新版本已就绪",20,UI.Ink,true));
         var body=UI.Hint(canRequest?
-            "配对和布局会保留。选择持续允许，在这台电脑确认一次键鼠组件，之后重开屏间会自动恢复。可在「键盘与鼠标」中关闭或移除。":
+            "配对和布局会保留。新版更换了键鼠组件，需在本机确认一次。之后重开屏间会自动恢复。可在「键盘与鼠标」中关闭或移除。":
             "配对和布局会保留。请先松开键鼠，完成文件传输。更新时会短暂重连。");
         body.Margin=new(0,10,0,16);content.Children.Add(body);
         UpgradeChoice choice=UpgradeChoice.Later;
@@ -134,7 +135,8 @@ sealed class Program : Application {
             var next=FileVersionInfo.GetVersionInfo(Environment.ProcessPath!).FileVersion;
             if(!Version.TryParse(next,out var version)||!Version.TryParse(FileVersionInfo.GetVersionInfo(exe).FileVersion,out var running)
                 ||version<=running)return false;
-            bool canRequest=others.Length==2&&LocalUpdate.ManagedTrial()&&!File.Exists(Input.AdminPreference);
+            bool canRequest=LocalUpdate.ManagedTrial()&&!File.Exists(Input.AdminPreference)
+                &&(others.Length==2||InputRegistration.BelongsTo(exe));
             var choice=AskForSwitch(canRequest);
             if(choice==UpgradeChoice.Later||old.HasExited)return false;
             using var end=EventWaitHandle.OpenExisting(@"Local\ScreenWeave_ExitForUpdate");
@@ -201,7 +203,7 @@ sealed class Program : Application {
                 app.Notice("登录启动项未能随版本更新，请在键鼠共享中检查");
             if(selection!=null)app.Dispatcher.BeginInvoke(()=>app.ChooseFromMenu(selection));
             else if(!replacing&&!args.Contains("--background"))app.Open();
-            if(requestAdmin)app.Dispatcher.BeginInvoke(app.Input.RequestContinuous,DispatcherPriority.ApplicationIdle);
+            if(requestAdmin)app.Dispatcher.BeginInvoke(app.Input.ConfirmUpgrade,DispatcherPriority.ApplicationIdle);
             else app.Dispatcher.BeginInvoke(app.Input.RestoreAdmin,DispatcherPriority.ApplicationIdle);
             ExplorerSend.Listen((request,stop)=>app.Dispatcher.InvokeAsync(()=>app.ReceiveExplorer(request),
                 DispatcherPriority.Normal,stop).Task,explorer.Token);

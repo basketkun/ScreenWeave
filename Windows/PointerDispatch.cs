@@ -48,8 +48,9 @@ sealed partial class Input {
         var window=InputWindow(ActionKind.Vertical,buttons.Count!=0,pointerWriter==null?null:requestedPoint);
         if(window==IntPtr.Zero||GetWindowThreadProcessId(window,out var pid)==0){remoteWheel=default;return;}
         var steps=remoteWheel.Take(pid,dx,dy,Environment.TickCount64);
+        int generation=actionGeneration;
         if(steps.x!=0)PhysicalInput(ActionKind.Horizontal,steps.x,0,WheelPacket(steps.x,0x1000),window);
-        if(accepted&&steps.y!=0)PhysicalInput(ActionKind.Vertical,steps.y,0,WheelPacket(steps.y,0x800),window);
+        if(accepted&&generation==actionGeneration&&steps.y!=0)PhysicalInput(ActionKind.Vertical,steps.y,0,WheelPacket(steps.y,0x800),window);
     }
 
     // Synthetic windows only. Never click, scroll, or inspect the user's desktop.

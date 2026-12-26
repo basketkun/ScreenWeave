@@ -15,7 +15,7 @@ using static ScreenWeave.InputRegistration;
 [assembly: AssemblyTitle("ScreenWeave Input")]
 [assembly: AssemblyProduct("ScreenWeave")]
 [assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("0.3.5.29")]
+[assembly: AssemblyFileVersion("0.3.5.30")]
 
 namespace System.Runtime.CompilerServices { internal static class IsExternalInit {} }
 

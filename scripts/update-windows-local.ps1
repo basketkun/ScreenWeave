@@ -114,6 +114,7 @@ try {
     $verified=Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
     if(!$verified.success -or !$verified.updates -or !$verified.inputLoop -or !$verified.mouseProfiles){throw 'Incomplete self-test'}
     if($Version -ge [version]'0.3.5.21' -and (!$verified.loginStartup -or !$verified.independentInput)){throw 'Login shortcut and native dispatch checks are required'}
+    if($Version -ge [version]'0.3.5.30' -and !$verified.pointerContinuity){throw 'Active pointer continuity test required'}
     if($Version -ge [version]'0.3.5.29' -and (!$verified.autoRestore -or !$verified.inputComponent -or !$verified.backpressure)){throw 'Input component and recovery tests required'}
     if($Version -ge [version]'0.3.5.28' -and !$verified.mixedWindows){throw 'Mixed desktop and activation tests required'}
     if($Version -ge [version]'0.3.5.27' -and !$verified.pointerDispatch){throw 'Windows pointer routing checks required'}

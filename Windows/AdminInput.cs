@@ -68,6 +68,7 @@ sealed partial class Input {
         }
         readonly Process child;
         TaskCompletionSource<Receipt>? waiting;
+        internal bool IsConnected=>Volatile.Read(ref stopped)==0&&pipe.IsConnected;
         internal Receipt LastReceipt{get;private set;}
         internal async Task WaitForClose(CancellationToken stop){
             // One reader and one ordered writer. A late receipt belongs only to

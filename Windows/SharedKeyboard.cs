@@ -24,6 +24,7 @@ sealed class SharedKeyboard {
     }
     internal void PointerChord(Action<int,bool> send)=>Resolve(!OtherModifier,send);
     internal void CancelTap()=>pending=false;
+    internal void Forget(){pending=false;held.Clear();}
     internal void Key(int code,bool down,bool adapt,Action<int,bool> send){
         if(!KeyMap.ToVk.TryGetValue(code,out int vk))return;
         if(!down){
@@ -77,6 +78,10 @@ sealed class SharedKeyboard {
             events.Clear();
             return ok;
         }
+        Press(227);route.Forget();Up(227);
+        if(!Is())return false;
+        Press(227);Press(6);route.Forget();Up(6);Up(227);
+        if(!Is(162,67))return false;
         Press(227);
         if(!route.Busy||events.Count!=0)return false;
         Up(227);Up(227);

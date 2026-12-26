@@ -64,6 +64,7 @@ sealed partial class Input {
         if(AdminSaved&&!AdminNeedsConfirm&&!AdminActive){RestoreAdmin();return;}
         ManageRegistration(false);
     }
+    internal void ConfirmUpgrade()=>ManageRegistration(false);
     internal void RemoveAdmin()=>ManageRegistration(true);
     async void ManageRegistration(bool remove){
         if(closing||AdminPending||!OnUserDesktop()||(!remove&&!AdminEnabled))return;
@@ -168,34 +169,30 @@ sealed partial class Input {
     }
     // Called only for the physical shared pointer route. Local shortcuts,
     // keys-only sessions and automation never pass through this code.
-    bool? ForwardAdmin(ActionKind kind,int a,int b,IntPtr window=default){
+    InputResult? ForwardAdmin(ActionKind kind,int a,int b,IntPtr window=default){
         var link=pointerWriter;
         if(link==null)return null;
-        if(!pairedPointer||!desktopReady||link!=adminLink)return false;
+        if(!pairedPointer||!desktopReady||link!=adminLink||!link.IsConnected)return InputResult.Disconnected;
         bool drag=kind==ActionKind.Button?(b==0||buttons.Count>1):buttons.Count!=0;
         var action=kind==ActionKind.CheckedPosition?ActionKind.Position:kind;
         if(window==IntPtr.Zero)window=InputWindow(action,drag,requestedPoint);
-        if(window==IntPtr.Zero||GetWindowThreadProcessId(window,out uint pid)==0)return false;
-        if(!link.Write(new Packet(kind,a,b,window.ToInt64(),pid,GetTickCount64())))return false;
-        if(!NeedsReceipt(kind)||link.LastReceipt==Receipt.Applied)return true;
-        if(kind==ActionKind.CheckedPosition)return false;
-        // Do not send a second copy or close the whole route if the focus
-        // changed. The next physical action is resolved afresh.
-        if(link.LastReceipt==Receipt.Refused&&Environment.TickCount64-lastInputNotice>8000){
-            lastInputNotice=Environment.TickCount64;
-            Notice("Windows 未接收刚才的操作，已松开按键。请确认当前窗口可操作");
-        }
-        return true;
+        if(window==IntPtr.Zero||GetWindowThreadProcessId(window,out uint pid)==0)return InputResult.TargetChanged;
+        if(!link.Write(new Packet(kind,a,b,window.ToInt64(),pid,GetTickCount64())))
+            return link.IsConnected?InputResult.Delayed:InputResult.Disconnected;
+        if(!NeedsReceipt(kind)||link.LastReceipt==Receipt.Applied)return InputResult.Applied;
+        return link.LastReceipt==Receipt.Refused?InputResult.Refused:InputResult.TargetChanged;
     }
-    bool MoveRemote(double x,double y,bool verify=false){
+    InputResult MoveRemote(double x,double y,bool verify=false){
         var p=new Point{X=(int)Math.Round(x),Y=(int)Math.Round(y)};
-        bool sent=ForwardAdmin(verify?ActionKind.CheckedPosition:ActionKind.Position,p.X,p.Y)??SendPosition(x,y);
-        if(sent)requestedPoint=p;
-        return sent;
+        attemptedPoint=p;
+        var result=ForwardAdmin(verify?ActionKind.CheckedPosition:ActionKind.Position,p.X,p.Y)
+            ??(SendPosition(x,y)?InputResult.Applied:InputResult.Refused);
+        if(result==InputResult.Applied)requestedPoint=p;
+        return result;
     }
     void EndPairedPointer(){
         var writer=pointerWriter;
-        pointerWriter=null;requestedPoint=null;pairedPointer=false;
+        pointerWriter=null;requestedPoint=attemptedPoint=null;pairedPointer=false;motionCheck=default;
         writer?.Write(default);
     }
 
