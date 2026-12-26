@@ -497,35 +497,40 @@ final class InputBridge {
     switch kind {
     case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
       let point = e.location
-      var delta = CGVector(dx: e.getDoubleValueField(.mouseEventDeltaX),
-                           dy: e.getDoubleValueField(.mouseEventDeltaY))
+      let reported = CGVector(dx:e.getDoubleValueField(.mouseEventDeltaX),
+                              dy:e.getDoubleValueField(.mouseEventDeltaY))
       // Quartz already applies the system pointer speed to these fields.
       // During capture, its absolute position can be pinned, clipped or one
       // event behind. Never move the hidden pointer to manufacture travel.
       if remote || relativePending {
         awayPoint = point
-        let consumed = send(5, 0, 0, delta.dx, delta.dy)
+        let consumed = send(5, 0, 0, reported.dx, reported.dy)
         if !consumed { relativePending = false }
         return consumed
       }
       let origin = previous ?? CGEvent(source: nil)?.location ?? point
+      var delta = reported
+      var hardware = CGVector.zero
       if var warp = recentWarp {
         let now = DispatchTime.now().uptimeNanoseconds
         let expired = warp.expired(now)
         // A sample queued before the return belongs to the old screen.
         if warp.predates(e.timestamp,now:now) { return true }
-        // After a pause, correct only an exact, stationary warp echo.
-        let corrected = warp.compensate(delta, at:point, from:origin)
+        // Even after a pause on the landing, the first new report
+        // may contain the warp. Only its directional evidence survives a
+        // pause, not the short-lived absolute coordinate filter.
+        hardware = CGVector(dx:e.getDoubleValueField(.eventUnacceleratedPointerMovementX),
+                            dy:e.getDoubleValueField(.eventUnacceleratedPointerMovementY))
+        let corrected = warp.compensate(reported, at:point, from:origin)
         recentWarp = expired ? nil : warp
-        if corrected != delta && (!expired || (point == origin && corrected == .zero)) {
+        if corrected != reported && (!expired || (point == origin && corrected == .zero)) {
           delta = corrected
-          if delta == .zero && point == origin { return true }
-          e.setDoubleValueField(.mouseEventDeltaX, value: delta.dx)
-          e.setDoubleValueField(.mouseEventDeltaY, value: delta.dy)
+          if delta == .zero && point == origin && hardware == .zero { return true }
         }
       }
-      let motion = PointerStep(from: origin, to: point, reported: delta,
-                               afterWarp: recentWarp != nil, displays: localBounds)
+      let motion = PointerStep(from:origin, to:point, reported:delta,
+                               afterWarp:recentWarp != nil, displays:localBounds,
+                               hardware:hardware, original:reported)
       let consume = send(0, origin.x, origin.y, motion.dx, motion.dy)
       if consume {
         relativePending = true
@@ -534,6 +539,14 @@ final class InputBridge {
       } else {
         previous = motion.position
         if point != motion.position { e.location = motion.position }
+        // Keep the event seen by local apps consistent with the correction,
+        // leaving unrelated axes and ordinary local input untouched.
+        if delta.dx != reported.dx || hardware.dx * reported.dx < 0 {
+          e.setDoubleValueField(.mouseEventDeltaX, value:motion.dx)
+        }
+        if delta.dy != reported.dy || hardware.dy * reported.dy < 0 {
+          e.setDoubleValueField(.mouseEventDeltaY, value:motion.dy)
+        }
       }
       return consume
     case .scrollWheel:

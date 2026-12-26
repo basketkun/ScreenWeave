@@ -27,7 +27,7 @@ Input, clipboard and file transfers travel directly over the local network with 
 
 ![ScreenWeave screen layout: two Windows displays on either side of a Mac, with an Android tablet above](docs/previews/desktop.png)
 
-> **0.3.5 preview 11.** Fixes a Mac regression that could send the pointer straight back when entering a Windows or Android screen. Mac build 33 keeps the signed pairing service from build 32. Windows and Android packages are unchanged.
+> **0.3.5 preview 11.** Fixes a Mac regression that could send the pointer straight back when entering a Windows or Android screen. Movement back to the Mac now accounts for conflicting cursor and hardware directions. Mac build 34 keeps the signed pairing service from build 32. Windows and Android packages are unchanged.
 
 ## Why ScreenWeave?
 

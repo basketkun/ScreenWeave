@@ -93,20 +93,29 @@ struct PointerStep {
   let dx, dy: CGFloat
   let position: CGPoint
 
-  init(from last: CGPoint, to p: CGPoint, reported d: CGVector, afterWarp: Bool, displays: [CGRect]) {
+  init(from last: CGPoint, to p: CGPoint, reported d: CGVector, afterWarp: Bool,
+       displays: [CGRect], hardware: CGVector = .zero, original: CGVector? = nil) {
     let ax = p.x - last.x, ay = p.y - last.y
     func needsBounds(_ a: CGFloat, _ r: CGFloat) -> Bool {
       abs(r) > abs(a) || (afterWarp && abs(a) > 3 + 4 * abs(r))
     }
     let bounds = (needsBounds(ax,d.dx) || needsBounds(ay,d.dy))
       ? displays.first { $0.contains(last) && $0.contains(p) } : nil
-    func axis(_ a: CGFloat, _ r: CGFloat, _ at: CGFloat, _ low: CGFloat?, _ high: CGFloat?) -> (CGFloat, Bool) {
+    func axis(_ a: CGFloat, _ r: CGFloat, _ raw: CGFloat, _ original: CGFloat, _ at: CGFloat,
+              _ low: CGFloat?, _ high: CGFloat?) -> (CGFloat, Bool) {
+      // Quartz can bundle a cursor warp with physical input sampled after
+      // either known origin. Trust hardware direction only for a conflict.
+      // Keep accelerated travel if the coordinate corroborates the device.
+      if raw.isFinite && raw != 0 && (r * raw < 0 || original * raw < 0) {
+        if a * raw > 0 && abs(a) <= 3 + 8 * abs(raw) { return (a, false) }
+        return (raw, true)
+      }
       if a == 0 { return (r, false) }
       // Acceleration has no fixed gain. A longer, same-direction move
       // within the display is meaningful. Reject implausible jumps to the
-      // screen edge or across a large part of it after a recenter.
+      // screen edge or across a large part of it after a return.
       if abs(a) >= 5000 { return (r, true) }
-      if afterWarp && abs(a) > 1 {
+      if afterWarp && (abs(a) > 1 || a * r < 0) {
         if a * r <= 0 { return (r, true) }
         if abs(a) > 3 + 4 * abs(r) {
           guard let low, let high, at > low, at < high - 1,
@@ -117,8 +126,8 @@ struct PointerStep {
       if let high, at >= high - 1 && r > a && a > 0 { return (r, false) }
       return (a, false)
     }
-    let x = axis(ax, d.dx, p.x, bounds?.minX, bounds?.maxX)
-    let y = axis(ay, d.dy, p.y, bounds?.minY, bounds?.maxY)
+    let x = axis(ax, d.dx, hardware.dx, original?.dx ?? d.dx, p.x, bounds?.minX, bounds?.maxX)
+    let y = axis(ay, d.dy, hardware.dy, original?.dy ?? d.dy, p.y, bounds?.minY, bounds?.maxY)
     dx = x.0
     dy = y.0
     let adjusted = CGPoint(x:x.1 ? last.x + dx : p.x, y:y.1 ? last.y + dy : p.y)

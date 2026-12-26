@@ -254,6 +254,27 @@ do {
     }
   }
   print("PASS stale point and 240 mixed diagonal movements with and without warp displacement")
+
+  for vertical in [false,true] {
+    for sign: CGFloat in [-1,1] {
+      func vector(_ v: CGFloat) -> CGVector {
+        vertical ? CGVector(dx:5,dy:sign*v) : CGVector(dx:sign*v,dy:5)
+      }
+      for offset: CGFloat in [0,-1,12,350] {
+        let distance = vector(offset)
+        let location = CGPoint(x:middle.x+distance.dx,y:middle.y+distance.dy)
+        let incoming = vector(-380)
+        let step = PointerStep(from:middle,to:location,reported:incoming,afterWarp:true,
+                               displays:[display],hardware:vector(6),original:incoming)
+        let expected = vector(offset == 12 ? 12 : 6)
+        check(step.dx == expected.dx && step.dy == expected.dy
+              && step.position == CGPoint(x:middle.x+expected.dx,y:middle.y+expected.dy),
+              "no wrong-way or overshooting movement on any return edge")
+      }
+    }
+  }
+  print("PASS all four return directions keep coherent acceleration and reject stale positions")
+
 }
 let sender = InputBridge(source) { emergency += 1 }
 sender.testMode(source: true)
@@ -397,6 +418,69 @@ do {
     check(entry.n("x") == 825 && entry.n("y") == 890,
           "top-edge landing is unchanged \(entry.n("x")), \(entry.n("y"))")
   }
+  // Replay a lower-edge return with a new timestamp. A source can report
+  // an old clipped coordinate, a large opposite delta including the warp,
+  // and an unaccelerated hardware sample that is still travelling inward.
+  for (whereY, reportY, rawY) in [(32.0,-441,17),(8.0,-441,17),(0.0,-441,17),
+                                 (32.0,-39,17),(1.0,-39,17),(32.0,-320,17),
+                                 (8.0,-395,17),(32.0,-482,17),(8.0,-482,17)] {
+    enterAtTop()
+    check(sampleMotion(600,403,0,78) && !state(source).b("remote"), "inward return before mixed report")
+    expectReturn(8)
+    if reportY == -482 { run(0.145) }
+    let event = CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,
+                        mouseCursorPosition:CGPoint(x:594,y:whereY),mouseButton:.left)!
+    event.timestamp = DispatchTime.now().uptimeNanoseconds
+    event.setIntegerValueField(.mouseEventDeltaX,value:-6)
+    event.setIntegerValueField(.mouseEventDeltaY,value:Int64(reportY))
+    event.setIntegerValueField(.eventUnacceleratedPointerMovementX,value:-3)
+    event.setIntegerValueField(.eventUnacceleratedPointerMovementY,value:Int64(rawY))
+    check(event.getIntegerValueField(.eventUnacceleratedPointerMovementY) == rawY, "independent hardware direction")
+    check(!sender.intercept(.mouseMoved,event) && !state(source).b("remote"),
+          "post-return system delta contradicted an inward hardware sample")
+    check(event.location.x == 594 && event.location.y > 8 && event.location.y < 60,
+          "first local move preserves the diagonal instead of sticking at the edge")
+    check(event.getDoubleValueField(.mouseEventDeltaY) == event.location.y - 8
+          && event.getIntegerValueField(.mouseEventDeltaX) == -6,
+          "local apps receive the same corrected motion on the affected axis")
+    if whereY == 32 { check(event.location.y == 32, "retain accelerated position when coherent") }
+    let reverse = CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,
+                          mouseCursorPosition:CGPoint(x:594,y:0),mouseButton:.left)!
+    reverse.setIntegerValueField(.mouseEventDeltaY,value:-78)
+    reverse.setIntegerValueField(.eventUnacceleratedPointerMovementY,value:-24)
+    check(sender.intercept(.mouseMoved,reverse) && state(source).b("remote"),
+          "a deliberate opposite hardware push must cross immediately")
+    sender.capture(true)
+    _ = deliver("motion")
+    check(sampleMotion(594,110,0,90) && !state(source).b("remote"), "intentional return")
+    _ = deliver("release")
+    sender.release()
+    receiver.release()
+  }
+  print("PASS inward hardware direction survives an opposite warp report and immediate deliberate reverse")
+
+  // Same absolute report, different hardware intent. Never add a timer
+  // or require a second push to deliberately reverse a fresh crossing.
+  for pause in [false,true] {
+    enterAtTop()
+    check(sampleMotion(600,403,0,78) && !state(source).b("remote"), "reverse fixture return")
+    expectReturn(8)
+    if pause { run(0.15) }
+    let back = CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,
+                       mouseCursorPosition:CGPoint(x:600,y:0),mouseButton:.left)!
+    back.setIntegerValueField(.mouseEventDeltaY,value:-64)
+    back.setIntegerValueField(.eventUnacceleratedPointerMovementY,value:-22)
+    check(sender.intercept(.mouseMoved,back) && state(source).b("remote"),
+          "aligned hardware can turn around on its first sample, even after a pause")
+    sender.capture(true)
+    _ = deliver("motion")
+    check(sampleMotion(600,100,0,70) && !state(source).b("remote"), "turnaround return")
+    expectReturn(14)
+    sender.release()
+    receiver.release()
+  }
+  print("PASS immediate and paused intentional pushes use the first hardware sample")
+
   // A centre warp by the old capture code added (120,480) to the next
   // physical move. With a delayed location this crossed back in one event.
   // Replay a pinned edge, a stale centre and a valid interior sample.
