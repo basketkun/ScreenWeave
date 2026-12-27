@@ -75,6 +75,10 @@ pub struct Screen {
     pub w: i32,
     pub h: i32,
 }
+// Keep the exact one-third limit for both boundary hits and UI hints.
+fn corner_thirds(length: i32, margin: u16) -> i32 {
+    (3 * i32::from(margin)).min(length)
+}
 impl Screen {
     pub fn right(&self) -> i32 {
         self.x + self.w
@@ -96,6 +100,37 @@ impl Screen {
             || ((self.y == s.bottom() || self.bottom() == s.y)
                 && self.x < s.right()
                 && self.right() > s.x)
+    }
+    /// A direction suitable for a UI hint. A corner alone or a whole
+    /// segment inside the excluded corners must not promise a crossing.
+    pub(crate) fn shared_edge(&self, target: &Self, corner: u16) -> Option<(i32, &'static str)> {
+        if !self.adjacent(target) {
+            return None;
+        }
+        let span = |lo: i32, length: i32, other: i32, end: i32| {
+            let guard = corner_thirds(length, corner);
+            (3 * (lo + length) - guard).min(3 * end) - (3 * lo + guard).max(3 * other)
+        };
+        let (length, direction) = if self.right() == target.x || self.x == target.right() {
+            (
+                span(self.y, self.h, target.y, target.bottom()),
+                if self.right() == target.x {
+                    "right"
+                } else {
+                    "left"
+                },
+            )
+        } else {
+            (
+                span(self.x, self.w, target.x, target.right()),
+                if self.bottom() == target.y {
+                    "down"
+                } else {
+                    "up"
+                },
+            )
+        };
+        (length > 0).then_some((length, direction))
     }
     pub fn same(&self, n: &str, i: &str) -> bool {
         self.node == n && self.id == i
@@ -303,9 +338,8 @@ pub fn advance_guarded(
             && x < n.right().min(s.right()) as f64;
         if side || vertical {
             if corner > 0 && n.node != s.node {
-                let margin = f64::from(corner);
                 let near_end = |p: f64, lo: i32, hi: i32| {
-                    let guard = margin.min(f64::from(hi - lo) / 3.);
+                    let guard = f64::from(corner_thirds(hi - lo, corner)) / 3.;
                     p - f64::from(lo) < guard || f64::from(hi) - p <= guard
                 };
                 if (side && near_end(y, s.y, s.bottom()))
@@ -491,6 +525,27 @@ mod tests {
             w: 100,
             h: 80,
         }
+    }
+    #[test]
+    fn desktop_hint_respects_all_four_edges_and_excluded_corners() {
+        let mac = screen("m", "1", -100, -80);
+        for (x, y, expected) in [
+            (-100, -160, Some("up")),
+            (-100, 0, Some("down")),
+            (-200, -80, Some("left")),
+            (0, -80, Some("right")),
+            (0, 0, None),
+            (-110, -50, None),
+            (-8, -160, None),
+        ] {
+            let target = screen("w", "1", x, y);
+            assert_eq!(mac.shared_edge(&target, 12).map(|e| e.1), expected);
+        }
+        let sliver = screen("w", "2", -8, -160);
+        assert_eq!(mac.shared_edge(&sliver, 0), Some((24, "up")));
+        assert!(mac
+            .shared_edge(&screen("w", "1", -100, -160), 500)
+            .is_some());
     }
     fn three() -> Vec<Screen> {
         vec![

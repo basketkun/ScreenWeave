@@ -43,11 +43,23 @@ Rust 核心在 `core/src`。桌面与 Android 共用显示器几何、角色、�
 
 一次移动未能确认后，按实际移动复查，间隔至少 40 毫秒。连续至少 3 次失败且历时至少 180 毫秒才判定为持续受阻。成功后清零，间隔超过 300 毫秒的错误分别计数。等待确认期间，管理员键鼠组件只在实际指针到达请求位置后接收新的点击和滚动。静止不触发重试。检查不会给正常移动添加等待。
 
-[Mouse Without Borders](https://learn.microsoft.com/en-us/windows/powertoys/mouse-without-borders)提供系统服务模式。[PowerToys 的启动代码](https://github.com/microsoft/PowerToys/blob/main/src/runner/auto_start_helper.cpp)演示了按账户登记任务。屏间采用 Windows 的[交互账户安全上下文](https://learn.microsoft.com/en-us/windows/win32/taskschd/security-contexts-for-running-tasks)，只在当前用户明确选择持续允许后登记固定动作。任务没有触发器。组件由桌面程序按需请求，在当前登录会话内运行，退出即停。它不接收命令行路径或自定义命令，不保存密码，不安装系统服务。见[安全边界](../SECURITY.md)。
+[Mouse Without Borders](https://learn.microsoft.com/en-us/windows/powertoys/mouse-without-borders)提供系统服务模式。[PowerToys 的启动代码](https://github.com/microsoft/PowerToys/blob/main/src/runner/auto_start_helper.cpp)演示了按账户登记任务。屏间采用 Windows 的[交互账户安全上下文](https://learn.microsoft.com/en-us/windows/win32/taskschd/security-contexts-for-running-tasks)，只在当前用户明确选择持续允许后登记固定动作。任务没有触发器。组件由桌面程序按需请求，在当前登录会话内运行，退出即停。它不接收命令行路径或自定义命令，不保存密码，也不安装系统服务；登录界面键鼠是另一项需要单独确认的可选本地服务，见下。见[安全边界](../SECURITY.md)。
 
 Windows 构建使用 SDK 的 C# 编译任务和系统自带的 .NET Framework 4.8 编译小型键鼠组件。组件嵌入主程序和卸载器，只在本机确认后写入受保护的 Program Files 目录。任务仅为当前账户授予读取和运行权限。未签名预览版校验绑定的路径、主程序、原生库与键鼠组件。若程序已改变，只提示在本机重新确认。普通启动、重连和恢复不会发起 UAC。
 
 临时和持续授权共用相同的接收器。输入线程保留一个写入中的数据包和最多一个待释放指令。短暂阻塞只终止当前穿屏，不覆盖缓冲区，不重放超时点击。迟到的确认只能完成原来的请求。若连接长期失去响应，已持续允许的会话会有限次重试。桌面切换通知及每次派发检查当前用户的 Default 桌面。系统确认框、登录桌面和其他用户的窗口不在授权范围内。
+
+### Windows 登录界面键鼠（可选本地服务）
+
+Windows 0.3.5.34 和 Mac 构建 41 起，屏间内置可选的登录界面键鼠。它不由管理员窗口授权自动扩展，必须由用户在 Windows 桌面程序的「键盘与鼠标 → 锁屏和开机登录界面」点击启用并确认一次 UAC。
+
+- `scripts/build-Windows.ps1` 用系统自带的 .NET Framework 4.x `csc.exe` 把 `Windows/Installer/Login*.cs` 编译成 `ScreenWeave.Login.exe`，嵌入桌面程序和卸载器；桌面主程序仍按原来的单文件方式发布，便携包仍是六个文件。`screenweave.dll` 来自同一源码树，安装时从当前桌面程序目录复制并校验导出表及登录 op 标记。
+- 提升的 `--install <desktopPid> <identityFile>` 校验发起桌面路径与用户 SID，把程序放到 `Program Files\ScreenWeave.Login\<Sid>\`，把配置/身份副本放到 `ProgramData\ScreenWeave\Login\<Sid>\`，登记自动启动的 `LocalSystem` 服务 `ScreenWeave.Login.<Sid 哈希前 12 位>`。目录采用受保护的 ACL；中文或空格路径只通过规范化的固定目录拼接。`--remove`、`--check` 和卸载器走同一套清理规则；卸载时若服务存在会先请求一次提升确认。
+- 服务每 500 ms 检查活动控制台会话。会话存在 `explorer.exe`（已登录，锁屏时仍保留）时，用该会话 `winlogon.exe` 的令牌创建 session 1 的 `--host --agent` 助手；无已登录用户（开机登录/注销后）时创建 `--host --console` 助手。助手只在受保护的安装目录运行，服务通过 Job 对象跟踪，停止/切换时先发 `Global\ScreenWeave.Login.Stop.<Sid>` 让注入线程释放仍按下的键鼠，再有界终止。启动 `--console` 前服务会把用户 `%LOCALAPPDATA%\ScreenWeave\desk-v1.json` 校验并原子复制为受保护 profile；用户写有 `%LOCALAPPDATA%\ScreenWeave\login-input.off` 时两种模式都不启动。
+- 已登录锁屏：桌面核心继续持有原来的 QUIC 连接，本地注入层维护 `ScreenWeave.LoginInput.v1.<Sid>` 管道客户端。核心在锁屏时进入 `windows_login` 接收态，`Info.login_input` 只对当前布局来源、长期配对、非蓝牙的 macOS 设备开放；`login_session` 令牌在每次锁定时生成。桌面原生事件（`native_enter/native_poll/motion/input/release`）带 `login=true` 经本机管道交给助手，助手再用 `SendInput`（含登录桌面的 `mouse_event`/`keybd_event`/`SetCursorPos` 兼容回退）注入当前输入桌面。
+- 开机登录界面：`--host --console` 自己加载同一份身份、配对与布局，打开 `login_host: true` 的 Rust 核心（不开启本机 Agent 端口），按 PMv2 DPI 枚举与桌面一致的显示器，设置 `windows_login`/`windows_login_ready` 后以 `windows_session locked=true` 进入登录接收。没有登录后的桌面进程时，这是局域网上的同一个 Windows 设备身份；用户登录后服务切换到 `--agent`，桌面程序的 Rust 核心在端口释放期间短暂重试绑定。
+- 登录输入仅接受布局来源的手动移动、按键、鼠标按键和滚轮；剪贴板、文件、Agent、配对和临时设备全部保持不可用。Windows 仍验证 PIN/密码；服务不读取或记录输入内容，`service.log` 只写进程号、模式和状态。解锁、停用、移除服务、临时设备或非来源设备都会撤销登录输入令牌。`LoginProxy` 在每次 `native_enter` 读回落点，任一管道请求失败会撤回当前路由并释放按住的键鼠。
+- 相关验证：`cargo test --locked` 覆盖核心登录状态机、来源/令牌/撤销/解锁与权限隔离；`tests/activation_win.py` 覆盖管道协议、输入路由与失败语义；`ScreenWeave.Login.exe --check-host` 覆盖 JSON/键位/滚轮映射、显示器枚举、管道 ACL 与纯函数自检。真实登录界面的最终验收仍需在目标实体屏观察，不能用模拟器或仅进程在线替代。
 
 [Input Leap](https://github.com/input-leap/input-leap/blob/master/src/lib/platform/MSWindowsDesks.cpp#L251-L339) 和 [Deskflow](https://github.com/deskflow/deskflow/blob/master/src/lib/platform/MSWindowsDesks.cpp#L298-L357) 均将鼠标与键盘操作交给当前桌面的固定线程处理。屏间在进入时选定一个发送端，直到释放为止。已授权的长期配对电脑通过同一条有序连接操作同账户的普通与管理员窗口。普通移动连续发送，关键落点、点击、按键及滚轮等待本机处理结果，避免每次移动都阻塞输入线程。写入管道、Windows 接收输入、应用执行操作是三个不同的验证点。
 
@@ -75,6 +87,7 @@ Windows 构建使用 SDK 的 C# 编译任务和系统自带的 .NET Framework 4.
 - Android 更新只恢复上一次实际运行的长期共享。使用系统发送的 `MY_PACKAGE_REPLACED`，保留主动退出，不启动前台页面。系统对后台启动仍有[前台服务限制](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start)。
 - Android 前台服务负责会话。息屏后停止低延迟 Wi-Fi 请求，根据用户的保持连接选项与会话状态管理限时唤醒锁。主动放弃连接、断线或暂停时释放。[Android 唤醒锁指引](https://developer.android.com/develop/background-work/background-tasks/awake/wakelock/best-practices)。可选蓝牙系统关联和悬浮控制都不能替代原有配对，也无法保证系统永远不冻结应用。
 - 当长期配对的 Windows 或 Mac 作为当前键鼠来源，Android 在允许保持连接和碰边唤醒时，通过[系统 NSD](https://developer.android.com/develop/connectivity/wifi/use-nsd) 订阅本次息屏的临时标记。电脑断连后碰边，复用现有 mDNS 服务发布约 3 秒的通知。应用只以匹配的通知请求恢复已有连接，忽略公告里的地址，不从中执行任何操作。在 7 秒内重新验证配对身份、当前屏幕排列、息屏标记和碰边意图均有效后才能请求点亮。冻结期间系统是否投递回调取决于设备与网络，超时后给出电源键提示。
+- 桌面端只在本机为已配对安卓平板保留本次息屏的公开发现标记和到期时间，最长 12 小时。重启时用原屏幕排列恢复位置，绝不还原输入、焦点、连接或唤醒请求。换来源、暂停、关闭鼠标共享、取消配对或收到平板亮屏状态时清除标记。待机重试间隔至少 60 秒，主动碰边、网络变化和对端发起连接可立即尝试。主机实际断开旧连接后才给本次请求一次重连机会，不能用连接释放后的旧编号判定是否重连。
 - 运行时，局域网发现会在当前网络发布设备显示名、系统类别、服务端口和随机生成的设备身份标识。公开包只含合成场景，不包含已经配对的设备、用户输入、文件历史或个人鼠标方案。仅在可信局域网启用共享。
 
 - Android 通过 [Activity.setTurnScreenOn](https://developer.android.com/reference/android/app/Activity#setTurnScreenOn(boolean)) 点亮屏幕。仅指定 Windows 可在亮屏锁定时手动移动指针和操作左键。使用公开的无障碍手势接口，每次派发检查系统锁屏、屏幕和会话状态，不调用原生鼠标服务，不自动提交验证。
@@ -136,7 +149,7 @@ python3 scripts/package.py --mac-source-only
 发布时只递增有改动的平台构建号。Android 使用 versionCode，Windows 使用 FileVersion 末位，Mac 使用主应用的 CFBundleVersion。访达扩展在构建时继承主应用的版本号和构建号。确认平台包和源码包均已生成，在发布机上用独立的更新签名密钥生成清单。该密钥应只允许当前用户读取，保存在源码目录之外。示例使用与客户端内置公钥匹配的密钥路径。
 
 ```sh
-python3 scripts/sign-preview.py v0.3.5-preview.11 'Mac 修复进屏即返回和回到本机时的边缘停顿，沿用已授权的配对组件。' --key "$SCREENWEAVE_UPDATE_KEY"
+python3 scripts/sign-preview.py v0.3.5-preview.12 '支持从已配对的 Mac 操作 Windows 锁屏，冷启动首次登录待实机验证。' --key "$SCREENWEAVE_UPDATE_KEY"
 ```
 
 将生成的 `updates/preview.json` 提交到主分支。它包含源码包的哈希，故不放进该源码压缩包。预览附件包括两份 Windows 包、两份安卓包、`ScreenWeave-Source.zip` 和只覆盖这五项的 `SHA256SUMS.txt`。确认发布附件和签名清单一致，任何文件重建后都要重新校验和签名。密钥、用户配置、设备身份与本地构建目录均不得上传。
@@ -216,3 +229,15 @@ macOS 通过 [Finder Sync](https://developer.apple.com/library/archive/documenta
 ### Android 升级回归
 
 专用 1440 × 900 模拟器安装同签名的 0.3.2 构建 5，启用测试无障碍服务并停在添加设备对话框。指定 `SW_AVD` 后运行 `python3 tests/android_upgrade.py /path/to/candidate.apk`。先验证旧连接确实断开、新版从启动器恢复且旧设备没有新增授权。再分别在后台与息屏时覆盖安装，检查新进程、新连接、前台不变、亮屏后能实际接管，以及主动退出后仍不自启。脚本拒绝实体设备。
+
+### 早于启动文件夹运行
+
+安装版自 0.3.5.31 起在安装时按登录启动选项登记，日常使用无需执行脚本。受管理的旧版可在普通 PowerShell 中从源码目录运行以下命令。需要完整源文件和 Windows 自带的 .NET Framework 编译器。
+
+    .\scripts\windows-login.ps1 -Mode Install
+    .\scripts\windows-login.ps1 -Mode Check
+    .\scripts\windows-login.ps1 -Mode Remove
+
+三条命令分别用于安装、检查和移除，按需选择一条。安装要求屏间原有的登录启动项已开启。普通权限的可见任务 ScreenWeave Login 仅在该用户登录时运行，不保存密码，也不会更改管理员键鼠组件。它只接受由屏间创建、目标为当前用户安装目录或受管理的版本目录、参数为 \`--background\` 的快捷方式。检查 Windows 禁用状态后，若尚未运行则先启动屏间。系统稍后再次处理快捷方式时，屏间会静默退出重复实例。任务不等待网络，不修改系统其他启动项。普通便携目录仍只使用原快捷方式。安装版卸载时移除自己的登录任务。也可用 Remove 单独移除加速，保留原开关。
+
+构建时验证临时快捷方式、安装包内的启动程序和内存中的任务定义。单独运行脚本的 Verify 模式也会执行这些检查，不登记任务。实际验证需记录登录时间、首个后台进程时间、已启动时的重复触发和接管确认。任务返回成功不能用于推断首次登录耗时或键鼠可用性。

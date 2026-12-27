@@ -9,6 +9,8 @@ struct PointerWarp {
   private let landing: CGPoint
   private var moved = false
   private var consumed = false
+  private var pinnedPoint: CGPoint?
+  var pinned: Bool { pinnedPoint != nil }
 
   init(from old: CGPoint?, queued: CGPoint? = nil, to point: CGPoint, stamp: UInt64) {
     self.stamp = stamp
@@ -23,6 +25,25 @@ struct PointerWarp {
     // Processing time can be much later than sampling time. Keep this
     // stronger signal independent of the short coordinate sanity check.
     time != 0 && time < stamp && stamp - time < 500_000_000 && now &- stamp < 500_000_000
+  }
+
+  // A warp can pin the absolute samples at the landing beyond the
+  // lifetime of its relative echo. Keep the accelerated deltas while the
+  // location stays pinned or advances from the stale origin. Stop as
+  // soon as the native position catches up or takes an unrelated path.
+  mutating func trackLanding(_ point: CGPoint, from last: CGPoint,
+                             reported delta: CGVector, hardware: CGVector) {
+    guard offset != nil || queuedOffset != nil else { return }
+    func follows(_ origin: CGPoint) -> Bool {
+      abs(point.x - origin.x - delta.dx) <= 1 && abs(point.y - origin.y - delta.dy) <= 1
+    }
+    if abs(point.x - landing.x) < 1 && abs(point.y - landing.y) < 1 && (pinned || hardware != .zero) {
+      pinnedPoint = point
+    } else if let old = pinnedPoint, follows(old) && !follows(last) {
+      pinnedPoint = point
+    } else {
+      pinnedPoint = nil
+    }
   }
 
   // Subtract a warp only if the remainder matches the coordinate movement.
@@ -94,7 +115,8 @@ struct PointerStep {
   let position: CGPoint
 
   init(from last: CGPoint, to p: CGPoint, reported d: CGVector, afterWarp: Bool,
-       displays: [CGRect], hardware: CGVector = .zero, original: CGVector? = nil) {
+       displays: [CGRect], hardware: CGVector = .zero, original: CGVector? = nil,
+       pinned: Bool = false) {
     let ax = p.x - last.x, ay = p.y - last.y
     func needsBounds(_ a: CGFloat, _ r: CGFloat) -> Bool {
       abs(r) > abs(a) || (afterWarp && abs(a) > 3 + 4 * abs(r))
@@ -103,6 +125,15 @@ struct PointerStep {
       ? displays.first { $0.contains(last) && $0.contains(p) } : nil
     func axis(_ a: CGFloat, _ r: CGFloat, _ raw: CGFloat, _ original: CGFloat, _ at: CGFloat,
               _ low: CGFloat?, _ high: CGFloat?) -> (CGFloat, Bool) {
+      if pinned {
+        // p is still the landing, not the user's position. In particular,
+        // p-last is NOT a reversal when the hand changes direction.
+        if raw.isFinite && raw != 0 && (r * raw <= 0 || abs(r) > 3 + 8 * abs(raw)) {
+          return (raw, true)
+        }
+        if raw == 0 && hardware != .zero && abs(r) > 3 { return (0, true) }
+        return (r, true)
+      }
       // Quartz can bundle a cursor warp with physical input sampled after
       // either known origin. Trust hardware direction only for a conflict.
       // Keep accelerated travel if the coordinate corroborates the device.

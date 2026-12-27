@@ -35,6 +35,9 @@ sealed partial class Engine : IDisposable {
     internal JsonObject Send(object o) => Call(handle,o);
     internal bool Input(int kind,double x=0,double y=0,double dx=0,double dy=0,int code=0,bool down=false) => sw_input(handle,kind,x,y,dx,dy,code,down?1:0)!=0;
     internal static readonly string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ScreenWeave");
+    // The login-screen service uses a copy protected for LocalSystem. It is
+    // released only after the user confirms the one-time Windows prompt.
+    internal static string ExportIdentity()=>Identity(Folder,false);
     static string Identity(string dir,bool test) {
         if(test)return Call(0,new{op="identity"}).S("identity");
         var f=Path.Combine(dir,"identity.dpapi");
@@ -51,9 +54,18 @@ sealed partial class Engine : IDisposable {
         var local=testFolder!=null;
         var dir=testFolder??Folder;Directory.CreateDirectory(dir);
         var inbox=local?Path.Combine(dir,"inbox"):Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads","屏间");
-        var r=Call(0,new{op="open",dir,inbox,identity=Identity(dir,local),os="Windows",file_inbox=true,receiver_ready=local,name=Environment.MachineName,addr=local?"127.0.0.1:0":"",discover=!local,displays=Displays.Read()});
-        handle=r["handle"]?.GetValue<ulong>()??0;
-        if(handle==0)throw new Exception(r.S("error","后台启动失败"));
+        string identity=Identity(dir,local);
+        // When Windows logs in, the service first stops the boot-time login
+        // core and starts its input proxy. Give that handoff time to release
+        // the single LAN port instead of failing the desktop launch.
+        for(int attempt=0;;attempt++){
+            var r=Call(0,new{op="open",dir,inbox,identity,os="Windows",file_inbox=true,receiver_ready=local,name=Environment.MachineName,addr=local?"127.0.0.1:0":"",discover=!local,displays=Displays.Read()});
+            handle=r["handle"]?.GetValue<ulong>()??0;
+            if(handle!=0)break;
+            string error=r.S("error","后台启动失败");
+            if(attempt<32&&error.Contains("绑定")){Thread.Sleep(250);continue;}
+            throw new Exception(error);
+        }
     }
     internal void Listen(Dispatcher ui,Action<JsonObject,long> native,Action<JsonObject> process) {
         var h=handle;
@@ -75,6 +87,11 @@ sealed partial class Engine : IDisposable {
 // then prevent delivery of the very event the window needs to exit it.
 internal sealed class EventDelivery(Dispatcher ui,Action<JsonObject,long> native,Action<JsonObject> display) {
     readonly Dictionary<string,JsonObject> latest=new();
+    // The Rust queue is invalidated at a session boundary. Also invalidate
+    // events that already left it for a busy WPF dispatcher.
+    int generation;
+    internal static bool SessionEvent(string kind)=>kind is "agent_scan" or "read_clipboard" or "confirm_file"
+        or "clip_begin" or "clip_text" or "clip_image" or "clip_files" or "identify" or "focus";
     internal void Accept(JsonObject message){
         string kind=message.S("kind");
         long queued=Environment.TickCount64;
@@ -84,7 +101,8 @@ internal sealed class EventDelivery(Dispatcher ui,Action<JsonObject,long> native
             native(message,queued);
             if(kind!="release")return;
         }
-        if(ui.HasShutdownStarted)return;
+        if(ui.HasShutdownStarted){ClipboardBridge.DiscardImage(message);return;}
+        if(kind=="invalidate"&&!message.B("clipboard_only"))Interlocked.Increment(ref generation);
         if(kind is "changed" or "progress"){
             string key=kind=="changed"?kind:"progress:"+message.S("id");
             lock(latest){
@@ -96,7 +114,12 @@ internal sealed class EventDelivery(Dispatcher ui,Action<JsonObject,long> native
                 display(pending);
             }),DispatcherPriority.Input);
         }else{
+            int current=Volatile.Read(ref generation);
             ui.BeginInvoke(new Action(()=>{
+                if(current!=Volatile.Read(ref generation)&&SessionEvent(kind)){
+                    ClipboardBridge.DiscardImage(message);
+                    return;
+                }
                 // A queued automation request must never act on a later window.
                 if(kind!="agent_scan"||Environment.TickCount64-queued<=450)display(message);
             }),DispatcherPriority.Input);
@@ -108,18 +131,25 @@ internal sealed class EventDelivery(Dispatcher ui,Action<JsonObject,long> native
         using var loop=new InputLoop();
         var uiThread=Dispatcher.CurrentDispatcher;
         int calls=0,held=0;bool invalid=false;
+        var observed=new List<string>();
         var delivery=new EventDelivery(uiThread,(m,_)=>loop.Run(()=>{
             if(uiThread.CheckAccess())invalid=true;
             calls++;
             if(m.S("kind")=="input")held+=m.B("down")?1:-1;
             if(m.S("kind")=="release"&&held!=0)invalid=true;
-        }),_=>{});
+        }),m=>{if(SessionEvent(m.S("kind")))observed.Add(m.S("kind"));});
         var task=Task.Run(()=>{
             void Send(string k,bool down=false)=>delivery.Accept(new JsonObject{{"kind",k},{"down",down}});
             Send("native_enter");Send("input",true);
             for(int i=0;i<500;i++){Send("changed");Send("progress");}
             Send("motion");Send("native_poll");Send("input");Send("release");Send("capture");
+            Send("agent_scan");Send("read_clipboard");Send("focus");Send("confirm_file");
+            Send("invalidate");Send("identify");
         });
-        return task.Wait(2500)&&!invalid&&held==0&&calls==7;
+        if(!task.Wait(2500)||invalid||held!=0||calls!=7)return false;
+        var frame=new DispatcherFrame();
+        uiThread.BeginInvoke(new Action(()=>frame.Continue=false),DispatcherPriority.Background);
+        Dispatcher.PushFrame(frame);
+        return observed.SequenceEqual(new[]{"identify"});
     }
 }

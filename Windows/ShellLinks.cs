@@ -62,14 +62,34 @@ internal static class ShellLinks {
     // Only an exact shortcut created by this copy (or the verified previous
     // build) belongs to us. A matching file name alone proves nothing.
     public static bool LoginOwned(string path,string exe){
+        return !String.IsNullOrEmpty(exe)&&Same.Equals(LoginTarget(path),exe);
+    }
+    public static string LoginTarget(string path){
         try{
-            if(String.IsNullOrEmpty(exe)||!File.Exists(path)||(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)return false;
+            if(!File.Exists(path)||(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)return "";
             dynamic shell=Shell();
             dynamic link=shell.CreateShortcut(path);
             try{
-                return Same.Equals((string)link.TargetPath,exe)&&(string)link.Arguments==Background
-                    &&(string)link.Description==LoginOwner;
+                return (string)link.Arguments==Background&&(string)link.Description==LoginOwner
+                    ?(string)link.TargetPath:"";
             }finally{Marshal.FinalReleaseComObject(link);Marshal.FinalReleaseComObject(shell);}
+        }catch{return "";}
+    }
+    // Do not override a Task Manager decision. An unknown flag must not
+    // start the app early. Explorer still owns the regular startup path.
+    internal static bool LoginApproved(object value){
+        if(value==null)return true;
+        var flags=value as byte[];
+        return flags!=null&&flags.Length>=1&&(flags[0]==2||flags[0]==6);
+    }
+    public static bool LoginAllowed(){
+        try{
+            const string path=@"\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
+            foreach(var root in new[]{"HKEY_CURRENT_USER","HKEY_LOCAL_MACHINE"}){
+                var state=Microsoft.Win32.Registry.GetValue(root+path,"屏间.lnk",null);
+                if(state!=null&&!LoginApproved(state))return false;
+            }
+            return true;
         }catch{return false;}
     }
     public static bool Login(string path,string exe,bool enabled,string previous){

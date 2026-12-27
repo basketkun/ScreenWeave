@@ -16,6 +16,8 @@ use std::{
 pub(crate) struct InputHealth {
     pub edge_hits: u64,
     pub wake_signals: u64,
+    pub wake_requests: u64,
+    pub wake_moved_away: u64,
     pub rejoined_wakes: u64,
     pub wake_timeouts: u64,
     pub clipped_edges: u64,
@@ -114,14 +116,63 @@ pub(crate) struct EdgeWait {
     epoch: String,
     login: String,
 }
+const EDGE_MARGIN: f64 = 12.;
+
 /// An edge can ask the OS discovery service to recheck the LAN. Never retain
 /// motion, clicks, keys or focus across a disconnect.
 pub(crate) struct WakeAttempt {
+    from: usize,
+    target: usize,
     peer: Id,
     marker: String,
     epoch: String,
     until: Instant,
+    waiting_for_disconnect: bool,
     announced: bool,
+}
+impl WakeAttempt {
+    // A transport's numeric ID is only stable while that connection
+    // exists. Its storage may be reused immediately on reconnect. Arm
+    // the fallback on removal of the exact old link, never by comparing
+    // identifiers retained beyond that removal.
+    pub(crate) fn disconnected(&mut self, peer: &str) -> bool {
+        if !self.waiting_for_disconnect || self.peer != peer {
+            return false;
+        }
+        self.waiting_for_disconnect = false;
+        true
+    }
+
+    // Keep the sleep request only at the shared edge that started it.
+    // A clipped move can have zero normal delta or a small inward recoil.
+    // Leaving the segment, crossing another seam or changing the layout
+    // must still cancel before a returning tablet can light its display.
+    fn at_edge(&self, map: &[Screen], epoch: &str, index: usize, hit: &Passage) -> bool {
+        if self.epoch != epoch || self.from != index {
+            return false;
+        }
+        let (Some(source), Some(target)) = (map.get(index), map.get(self.target)) else {
+            return false;
+        };
+        if target.node != self.peer || !source.adjacent(target) {
+            return false;
+        }
+        if hit.crossed {
+            return hit.index == self.target;
+        }
+        let p = hit.point;
+        if source.right() == target.x || target.right() == source.x {
+            let edge = source.x.max(target.x);
+            (p.x - f64::from(edge)).abs() < EDGE_MARGIN
+                && p.y >= f64::from(target.y)
+                && p.y < f64::from(target.bottom())
+        } else {
+            let edge = source.y.max(target.y);
+            (p.y - f64::from(edge)).abs() < EDGE_MARGIN
+                && p.x >= f64::from(target.x)
+                && p.x < f64::from(target.right())
+        }
+    }
 }
 // A small reversal after crossing a seam must not transfer ownership again.
 // Accumulate signed distance on each axis so a deliberate push works at any
@@ -133,7 +184,6 @@ struct SeamReturn {
     entered: Instant,
 }
 impl SeamReturn {
-    const PRESSURE: f64 = 12.;
     const LIFETIME: Duration = Duration::from_millis(420);
     fn new(map: &[Screen], source: usize, hit: Passage) -> Option<Self> {
         let a = map.get(source)?;
@@ -150,7 +200,7 @@ impl SeamReturn {
         } else {
             f64::from(b.bottom()) - hit.point.y
         };
-        (depth < Self::PRESSURE).then(|| Self {
+        (depth < EDGE_MARGIN).then(|| Self {
             landed: hit.index,
             travel: Point::default(),
             entered: Instant::now(),
@@ -179,7 +229,7 @@ impl SeamReturn {
                 .min(f64::from(here.right()) - hit.point.x)
                 .min(hit.point.y - f64::from(here.y))
                 .min(f64::from(here.bottom()) - hit.point.y);
-            return (inside < Self::PRESSURE).then_some(false);
+            return (inside < EDGE_MARGIN).then_some(false);
         }
         let pressure = if here.right() == next.x {
             self.travel.x
@@ -190,7 +240,7 @@ impl SeamReturn {
         } else {
             -self.travel.y
         };
-        (pressure < Self::PRESSURE).then_some(true)
+        (pressure < EDGE_MARGIN).then_some(true)
     }
 }
 #[derive(Default)]
@@ -315,30 +365,61 @@ impl State {
             .and_then(|l| l.info.as_ref())
             .map_or("", |i| i.login_session.as_str())
     }
-    pub(crate) fn can_signal_sleeping(&self, id: &str) -> bool {
-        self.sleeping_peers
-            .get(id)
-            .is_some_and(|sleep| !sleep.marker.is_empty() && sleep.epoch == self.saved.layout.epoch)
+    // A heartbeat may expire between two network ticks, or the tablet's
+    // Info can arrive before its layout acknowledgement. Keep just the edge
+    // intent through both gaps. Neither qualifies as a live wake or as
+    // authority to inject input.
+    pub(crate) fn can_arm_tablet_edge(&self, id: &str) -> bool {
+        self.saved.tablet_sleep.contains_key(id)
             && self.source()
             && self.saved.layout.mouse
-            && !self.live(id)
             && !self.guest(id)
             && self.saved.trusted.contains_key(id)
+            && (self.sleeping_peers.contains_key(id) || self.links.contains_key(id))
     }
-    fn wake_from_edge(&mut self, id: &str) {
-        if self.can_wake(id) {
-            self.router.wake_attempt = None;
-            self.request_wake(id);
-        } else if self.can_signal_sleeping(id) && self.router.wake_attempt.is_none() {
-            self.router.wake_attempt = Some(WakeAttempt {
-                peer: id.into(),
-                marker: self.sleeping_peers[id].marker.clone(),
-                epoch: self.saved.layout.epoch.clone(),
-                until: Instant::now() + Duration::from_secs(7),
-                announced: false,
-            });
-            self.next_dial = Instant::now();
+    pub(crate) fn can_signal_sleeping(&self, id: &str) -> bool {
+        self.sleeping_peers.contains_key(id) && !self.live(id) && self.can_arm_tablet_edge(id)
+    }
+    fn wake_from_edge(&mut self, from: usize, target: usize) {
+        // Motion at the same edge cannot extend a request's expiry or
+        // resend it on the same connection. A different edge cancels first.
+        if self.router.wake_attempt.is_some() {
+            return;
         }
+        let peer = self.saved.layout.screens[target].node.clone();
+        let (marker, waiting_for_disconnect) = if self.can_wake(&peer) {
+            // An Android process may already be frozen while the previous
+            // heartbeat is still valid. Try the live channel immediately.
+            // Retain only a short, same-sleep fallback for a new connection.
+            self.request_wake(&peer);
+            let link = &self.links[&peer];
+            let Some(info) = &link.info else { return };
+            if link.dev.os != "Android"
+                || link.bluetooth
+                || !crate::model::valid_wake_hint(&info.wake_hint)
+            {
+                return;
+            }
+            (info.wake_hint.clone(), true)
+        } else if self.can_arm_tablet_edge(&peer) {
+            if let Some(sleep) = self.sleeping_peers.get_mut(&peer) {
+                sleep.retry_after = None;
+            }
+            self.next_dial = Instant::now();
+            (self.saved.tablet_sleep[&peer].marker.clone(), false)
+        } else {
+            return;
+        };
+        self.router.wake_attempt = Some(WakeAttempt {
+            from,
+            target,
+            peer,
+            marker,
+            epoch: self.saved.layout.epoch.clone(),
+            until: Instant::now() + Duration::from_secs(7),
+            waiting_for_disconnect,
+            announced: false,
+        });
     }
     // Called by the existing network tick, never from a platform input hook.
     // A discovery record may cause a reconnect only. A fresh authenticated
@@ -368,16 +449,17 @@ impl State {
             if !info.wake_display || info.wake_hint != request.marker {
                 return None;
             }
-            if self.can_wake(&request.peer) {
+            if !request.waiting_for_disconnect && self.can_wake(&request.peer) {
                 let before = self.last_wake;
                 if self.request_wake(&request.peer) && before != self.last_wake {
                     self.input_health.rejoined_wakes += 1;
+                    return None;
                 }
-                return None;
             }
         }
         let signal = if !request.announced
             && self.can_signal_sleeping(&request.peer)
+            && self.saved.tablet_sleep[&request.peer].marker == request.marker
             && self.sleeping_peers[&request.peer]
                 .last_signal
                 .is_none_or(|last| last.elapsed() >= Duration::from_secs(3))
@@ -421,11 +503,11 @@ impl State {
             return;
         }
         if wait.wake {
-            if (self.can_wake(&to.node) || self.can_signal_sleeping(&to.node))
+            if (self.can_wake(&to.node) || self.can_arm_tablet_edge(&to.node))
                 && self.router.buttons.is_empty()
                 && self.router.held.is_empty()
             {
-                self.wake_from_edge(&to.node.clone());
+                self.wake_from_edge(wait.from, wait.hit.index);
             }
         } else if self.can_input(&to.node) {
             self.transition(wait.from, wait.hit, true);
@@ -461,7 +543,8 @@ impl State {
             suppress,
             ..Default::default()
         };
-        self.events.send(json!({"kind":"release"}));
+        let login = self.login_receiver() || self.windows_login_receiver();
+        self.events.send(json!({"kind":"release","login":login}));
     }
     fn emit(&mut self, action: &str, code: i32, down: bool, dx: f64, dy: f64, fast: bool) -> bool {
         let to = self.router.focus_id(self).to_owned();
@@ -582,7 +665,7 @@ impl State {
     }
     fn move_event(&self, s: &Screen, p: Point, warp: bool) {
         if let Some(q) = self.pixel(s, p) {
-            self.events.send(json!({"kind":"motion","x":q.x,"y":q.y,"screen":s.id,"warp":warp,"epoch":self.saved.layout.epoch,"login_generation":self.login_generation,"login":self.locked}))
+            self.events.send(json!({"kind":"motion","x":q.x,"y":q.y,"screen":s.id,"warp":warp,"epoch":self.saved.layout.epoch,"login_generation":self.login_generation,"login":self.login_receiver() || self.windows_login_receiver()}))
         }
     }
     // Windows can keep reporting the last pixel when the mouse is still
@@ -630,6 +713,72 @@ impl State {
         self.input_health.clipped_edges += 1;
         self.motion(x, y, mx, my)
     }
+    fn local_step(&self, x: f64, y: f64, dx: f64, dy: f64) -> Option<(usize, Point, f64, f64)> {
+        let d = self.displays.iter().find(|d| {
+            x >= d.x as f64 && y >= d.y as f64 && x < (d.x + d.w) as f64 && y < (d.y + d.h) as f64
+        })?;
+        let (index, screen) = self
+            .saved
+            .layout
+            .screens
+            .iter()
+            .enumerate()
+            .find(|(_, s)| s.same(&self.me, &d.id))?;
+        Some((
+            index,
+            screen.logical(d, x, y),
+            dx * screen.w as f64 / d.w as f64,
+            dy * screen.h as f64 / d.h as f64,
+        ))
+    }
+    /// Geometry and eligibility only. The Bluetooth owner must independently
+    /// verify its bonded keyboard and mouse subscriptions. This never changes
+    /// focus, adds an online peer, or puts a key on the network.
+    pub(crate) fn windows_login_edge(&self, id: &str, x: f64, y: f64, dx: f64, dy: f64) -> bool {
+        let layout = &self.saved.layout;
+        if self.os != "macOS"
+            || !self.source()
+            || self.locked
+            || !self.receiver_ready
+            || !layout.mouse
+            || !layout.keys
+            || self.live(id)
+            || self.guest(id)
+            || !self
+                .saved
+                .trusted
+                .get(id)
+                .is_some_and(|d| d.os == "Windows")
+            || self.router.cursor_locked
+            || self.router.remote(self)
+            || !self.router.owner.is_empty()
+            || self.router.pending.is_some()
+            || self.router.seam_return.is_some()
+            || !self.router.held.is_empty()
+            || !self.may_leave_screen()
+            || ![x, y, dx, dy].iter().all(|v| v.is_finite())
+        {
+            return false;
+        }
+        let Some((index, pos, mx, my)) = self.local_step(x, y, dx, dy) else {
+            return false;
+        };
+        let hit = advance_guarded(
+            &layout.screens,
+            index,
+            pos,
+            mx,
+            my,
+            self.saved.prefs.corner_size,
+            |node| {
+                node == id
+                    || self.can_input(node)
+                    || self.can_wake(node)
+                    || self.can_arm_tablet_edge(node)
+            },
+        );
+        hit.crossed && layout.screens[hit.index].node == id
+    }
     pub fn motion(&mut self, x: f64, y: f64, dx: f64, dy: f64) -> bool {
         let previous = self.router.edge_wait.take();
         if !self.source()
@@ -643,28 +792,10 @@ impl State {
         let (index, pos, mx, my) = if remote {
             (self.router.at.unwrap(), self.router.position, dx, dy)
         } else {
-            let Some(d) = self.displays.iter().find(|d| {
-                x >= d.x as f64
-                    && y >= d.y as f64
-                    && x < (d.x + d.w) as f64
-                    && y < (d.y + d.h) as f64
-            }) else {
+            let Some(step) = self.local_step(x, y, dx, dy) else {
                 return false;
             };
-            let Some((i, s)) = l
-                .screens
-                .iter()
-                .enumerate()
-                .find(|(_, s)| s.same(&self.me, &d.id))
-            else {
-                return false;
-            };
-            (
-                i,
-                s.logical(d, x, y),
-                dx * s.w as f64 / d.w as f64,
-                dy * s.h as f64 / d.h as f64,
-            )
+            step
         };
         if !remote {
             let here = &l.screens[index];
@@ -682,7 +813,7 @@ impl State {
             mx,
             my,
             self.saved.prefs.corner_size,
-            |n| self.can_input(n) || self.can_wake(n) || self.can_signal_sleeping(n),
+            |n| self.can_input(n) || self.can_wake(n) || self.can_arm_tablet_edge(n),
         );
         if let Some(guard) = &mut self.router.seam_return {
             match guard.filter(&l.screens, index, mx, my, &hit) {
@@ -699,8 +830,9 @@ impl State {
             .router
             .wake_attempt
             .as_ref()
-            .is_some_and(|w| !hit.crossed || w.peer != *destination)
+            .is_some_and(|w| !w.at_edge(&l.screens, &l.epoch, index, &hit))
         {
+            self.input_health.wake_moved_away += 1;
             self.router.wake_attempt = None;
         }
         if hit.crossed
@@ -741,11 +873,16 @@ impl State {
             }
         }
         if hit.crossed && !self.can_input(&l.screens[hit.index].node) {
-            let target = l.screens[hit.index].node.clone();
             if self.router.buttons.is_empty() && self.router.held.is_empty() {
-                self.wake_from_edge(&target);
+                self.wake_from_edge(index, hit.index);
             }
-            return remote;
+            if remote {
+                // Stop at the visible edge on the current receiver. The
+                // tablet is still only a wake target, never an input target.
+                let edge = advance(&self.saved.layout.screens, index, pos, mx, my, |_| false);
+                return self.transition(index, edge, false);
+            }
+            return false;
         }
         let old = &l.screens[index];
         if !remote && !hit.crossed {
@@ -1103,7 +1240,9 @@ impl State {
     }
     pub fn receive_input(&mut self, id: &str, epoch: &str, e: Input) -> Result<()> {
         let l = &self.saved.layout;
-        let login = self.login_receiver();
+        let mac_android_login = self.login_receiver();
+        let windows_login = self.windows_login_receiver();
+        let login = mac_android_login || windows_login;
         if !self.authorized(id, epoch)
             || self.pointer_blocked_until.is_some()
             || (self.screen_off && !login)
@@ -1114,7 +1253,10 @@ impl State {
         {
             return Ok(());
         }
-        if login
+        // Lit Mac/Android lock screens remain manual-only. A Windows login
+        // receiver accepts the full manual keyboard, mouse button, wheel and
+        // motion set above; Windows itself still validates the credential.
+        if mac_android_login
             && !matches!(e.action.as_str(), "enter" | "move" | "leave")
             && !(e.action == "button" && e.code == 1
                 || self.os == "macOS"
@@ -1152,7 +1294,7 @@ impl State {
             self.router.native_probe = false;
             self.router.rx_focus = e.focus;
             self.router.owner = id.into();
-            self.events.send(json!({"kind":"release"}));
+            self.events.send(json!({"kind":"release","login":login}));
             if self.native_ack {
                 // Windows verifies the first native position independently of
                 // any later motion coalesced by the platform event queue.
@@ -1205,7 +1347,7 @@ impl State {
             self.router.native_probe = false;
             self.router.owner.clear();
             self.router.pending_native = None;
-            self.events.send(json!({"kind":"release"}));
+            self.events.send(json!({"kind":"release","login":login}));
             return Ok(());
         }
         if e.action == "key_enter" {
@@ -1266,7 +1408,7 @@ impl State {
             && self.native_ack
             && token == self.native_token
             && self.receiver_ready
-            && !self.screen_off
+            && (!self.screen_off || self.windows_login_receiver())
             && self.saved.prefs.control
             && !id.is_empty()
             && self.saved.layout.origin() == id
@@ -1306,7 +1448,7 @@ impl State {
         if since.elapsed() >= Duration::from_millis(450)
             || !self.receiver_ready
             || !self.saved.prefs.control
-            || self.screen_off && !self.login_receiver()
+            || self.screen_off && !(self.login_receiver() || self.windows_login_receiver())
             || !self.authorized(id, epoch)
             || self.saved.layout.origin() != id
             || !self.tell(
@@ -1349,6 +1491,7 @@ impl State {
             unavailable.control = false;
             unavailable.pointer_blocked = blocked;
             unavailable.login_session.clear();
+            unavailable.login_input = false;
             self.tell(&self.router.owner, Message::Info(unavailable));
             if !blocked {
                 self.tell(&self.router.owner, Message::Info(self.info()));
@@ -1454,5 +1597,103 @@ mod ordering_tests {
         assert!(router.accept_motion(5, 14, Some(13)));
         assert!(!router.accept_motion(4, 15, None));
         assert!(router.accept_motion(5, 15, None));
+    }
+}
+
+#[cfg(test)]
+mod wake_edge_tests {
+    use super::*;
+    fn screen(node: &str, x: i32, y: i32) -> Screen {
+        Screen {
+            node: node.into(),
+            id: "one".into(),
+            x,
+            y,
+            w: 100,
+            h: 100,
+        }
+    }
+    #[test]
+    fn a_live_wake_needs_its_own_link_to_end_before_rearming() {
+        let mut wake = WakeAttempt {
+            from: 0,
+            target: 1,
+            peer: "tablet".into(),
+            marker: "same".into(),
+            epoch: "current".into(),
+            until: Instant::now() + Duration::from_secs(7),
+            waiting_for_disconnect: true,
+            announced: false,
+        };
+        assert!(!wake.disconnected("other"));
+        assert!(wake.waiting_for_disconnect);
+        assert!(wake.disconnected("tablet"));
+        assert!(!wake.waiting_for_disconnect);
+        assert!(!wake.disconnected("tablet"));
+    }
+    #[test]
+    fn wake_tolerates_edge_jitter_only_on_the_original_shared_segment() {
+        let source = screen("desktop", 0, 0);
+        for (target, contact, recoil, away, partial) in [
+            (
+                screen("tablet", 100, 50),
+                (99., 68.),
+                (95., 90.),
+                (84., 83.),
+                (99., 49.),
+            ),
+            (
+                screen("tablet", -100, 50),
+                (0., 68.),
+                (5., 90.),
+                (16., 83.),
+                (1., 49.),
+            ),
+            (
+                screen("tablet", 50, 100),
+                (68., 99.),
+                (90., 95.),
+                (83., 84.),
+                (49., 99.),
+            ),
+            (
+                screen("tablet", 50, -100),
+                (68., 0.),
+                (90., 5.),
+                (83., 16.),
+                (49., 1.),
+            ),
+        ] {
+            let map = [source.clone(), target];
+            let wake = WakeAttempt {
+                from: 0,
+                target: 1,
+                peer: "tablet".into(),
+                marker: String::new(),
+                epoch: "same".into(),
+                until: Instant::now() + Duration::from_secs(7),
+                waiting_for_disconnect: false,
+                announced: false,
+            };
+            let sample = |(x, y)| Passage {
+                index: 0,
+                crossed: false,
+                point: Point { x, y },
+            };
+            for p in [contact, recoil] {
+                assert!(wake.at_edge(&map, "same", 0, &sample(p)));
+                assert!(!wake.at_edge(&map, "changed", 0, &sample(p)));
+                assert!(!wake.at_edge(&map, "same", 1, &sample(p)));
+            }
+            for p in [away, partial] {
+                assert!(!wake.at_edge(&map, "same", 0, &sample(p)));
+            }
+            let mut crossed = sample(contact);
+            crossed.crossed = true;
+            crossed.index = 1;
+            assert!(wake.at_edge(&map, "same", 0, &crossed));
+            crossed.index = 2;
+            assert!(!wake.at_edge(&map, "same", 0, &crossed));
+        }
     }
 }

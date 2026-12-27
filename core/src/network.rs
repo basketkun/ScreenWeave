@@ -88,26 +88,25 @@ pub fn discover(state: Shared) -> Result<Discovery> {
                     let name = clean_name(v.get_property_val_str("name").unwrap_or("附近设备"));
                     let os = clean_name(v.get_property_val_str("os").unwrap_or("其他"));
                     let addrs = v.get_addresses_v4();
+                    let known = s.saved.trusted.get(peer).map(|d| d.addr.ip());
                     let addr = addrs
                         .into_iter()
                         .map(|ip| SocketAddr::new(IpAddr::V4(ip), v.get_port()))
                         .filter(|a| local_addr(*a) && !a.ip().is_loopback())
-                        .min_by_key(|a| a.ip());
+                        // A desktop can announce VPN, virtual switch and LAN addresses
+                        // together. Prefer the last authenticated IP when still offered.
+                        .min_by_key(|a| (Some(a.ip()) != known, a.ip()));
                     if let Some(addr) = addr {
                         if s.nearby.len() >= 64 && !s.nearby.contains_key(peer) {
                             continue;
                         }
                         records.insert(v.get_fullname().to_string(), peer.into());
-                        s.nearby.insert(
-                            peer.into(),
-                            Candidate {
-                                id: peer.into(),
-                                name,
-                                os,
-                                addr,
-                            },
-                        );
-                        s.events.changed();
+                        s.discovered(Candidate {
+                            id: peer.into(),
+                            name,
+                            os,
+                            addr,
+                        });
                     }
                 }
                 ServiceEvent::ServiceRemoved(_, key) => {

@@ -127,6 +127,15 @@ pub struct Device {
     pub os: String,
     pub addr: SocketAddr,
 }
+/// A discovery subscription for one Android display sleep. Never persist
+/// a pending edge, connection, input, or permission to light the display.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TabletSleep {
+    pub marker: String,
+    pub expires_at: u64,
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Saved {
@@ -140,6 +149,8 @@ pub struct Saved {
     pub agent_allowed: std::collections::BTreeSet<Id>,
     pub agent_local: bool,
     pub trusted: BTreeMap<Id, Device>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tablet_sleep: BTreeMap<Id, TabletSleep>,
     pub prefs: Prefs,
     pub layout: Layout,
     pub positions: HashMap<String, (i32, i32)>,
@@ -185,6 +196,9 @@ pub struct Config {
     pub television: bool,
     /// Only front ends that can show and accept one pending offer opt in.
     pub file_inbox: bool,
+    /// Boot/login-screen host core. Never publishes a local Agent port.
+    #[serde(default)]
+    pub login_host: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Hello {
@@ -229,6 +243,10 @@ pub struct Info {
     // A short-lived denial on this peer only. No window name or title.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pointer_blocked: bool,
+    /// Windows login screen can receive manual keyboard and mouse input from
+    /// the current layout source. It never enables clipboard, files or Agent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub login_input: bool,
     pub control: bool,
     pub halted: bool,
     pub clipboard: bool,

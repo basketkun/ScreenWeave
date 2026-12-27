@@ -14,6 +14,19 @@ if($python){
     if($LASTEXITCODE){throw 'Windows pointer activation regression'}
 }
 $build=Join-Path $root 'Windows\ScreenWeave.Desktop.csproj'
+# Privileged login helper/service: inbox CLR x64 executable (C# 5), embedded
+# into the desktop app as a resource and copied beside screenweave.dll by the
+# elevated installer. It must exist before publish so the csproj can embed it.
+$loginOutDir=Join-Path $root 'Windows\obj\Release\net10.0-windows\win-x64'
+$null=[IO.Directory]::CreateDirectory($loginOutDir)
+$loginFw=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
+$loginCsc=Join-Path $loginFw 'csc.exe'
+$loginRefs=@('System.dll','System.Core.dll','System.ServiceProcess.dll','System.Web.Extensions.dll','Microsoft.CSharp.dll')|ForEach-Object{Join-Path $loginFw $_}
+$loginSources=@('LoginCommon.cs','LoginDisplays.cs','LoginInjector.cs','LoginHost.cs','LoginService.cs','LoginSetup.cs')|ForEach-Object{Join-Path $root ('Windows\Installer\'+$_)}
+foreach($part in $loginSources){if(!(Test-Path -LiteralPath $part -PathType Leaf)){throw "Missing login component source: $part"}}
+& $loginCsc /nologo /platform:x64 /codepage:65001 /target:winexe /optimize+ /langversion:5 /warn:4 /warnaserror+ /noconfig "/out:$loginOutDir\ScreenWeave.Login.exe" ("/reference:"+($loginRefs -join ',')) @loginSources
+if($LASTEXITCODE -or !(Test-Path -LiteralPath "$loginOutDir\ScreenWeave.Login.exe")){throw 'Login component build failed'}
+Write-Output 'PASS privileged login component (inbox CLR x64)'
 # The release includes .NET. Keep WPF untrimmed and build into a private,
 # clean output directory so incrementally built files cannot enter a release.
 $work=Join-Path $root ('.build\publish-'+[Guid]::NewGuid().ToString('N'))
@@ -87,9 +100,22 @@ try {
     $publish=@('DOTNET-NOTICES.txt','THIRD-PARTY-LICENSES.txt','ScreenWeave.Bluetooth.exe','ScreenWeave.Desktop.deps.json','ScreenWeave.Desktop.dll','ScreenWeave.Desktop.exe','ScreenWeave.Desktop.runtimeconfig.json','screenweave.dll') | ForEach-Object {Join-Path $root ('out-win\' + $_)}
     Compress-Archive -LiteralPath $publish -DestinationPath $bundle -Force
 
+    # This test only uses temporary shortcuts. Never register a task on a build agent.
+    & $csc /nologo /platform:x64 /codepage:65001 /target:winexe /optimize+ /reference:Microsoft.CSharp.dll "/out:$work\ScreenWeave.Login.exe" Windows\Installer\LoginStart.cs Windows\ShellLinks.cs
+    if($LASTEXITCODE){throw 'Login launcher build failed'}
+    $loginTest=Start-Process -FilePath "$work\ScreenWeave.Login.exe" -ArgumentList '--self-test' -Wait -PassThru
+    if($loginTest.ExitCode){throw 'Login shortcut, disabled startup, upgrade or target check failed'}
+    Write-Output 'PASS per-user login startup, disabled overrides and version handoff'
+    # Both Remove.exe and ScreenWeave-Setup.exe embed the privileged helper so
+    # uninstalling can remove this user's login service (one UAC prompt).
+    $loginHelper=Join-Path $loginOutDir 'ScreenWeave.Login.exe'
+    if(!(Test-Path -LiteralPath $loginHelper -PathType Leaf)){throw 'Login component missing for uninstaller'}
     $setupArgs=@('/nologo','/platform:x64','/codepage:65001','/target:winexe','/optimize+','/win32icon:Windows\app.ico',
         '/reference:System.IO.Compression.dll,System.IO.Compression.FileSystem.dll,System.Windows.Forms.dll,System.Drawing.dll,Microsoft.CSharp.dll',
         "/resource:$root\Windows\obj\Release\net10.0-windows\win-x64\ScreenWeave.InputHost.exe,ScreenWeave.InputHost.exe",
+        "/resource:$loginHelper,ScreenWeave.Login.exe",
+        '/define:LOGIN_MANAGER',"/resource:$work\ScreenWeave.Login.exe,login.exe",
+        'Windows\Installer\LoginStart.cs','Windows\Installer\LoginTask.cs',
         'Windows\Installer\Setup.cs','Windows\ShellLinks.cs','Windows\InputPackage.cs')
     & $csc /define:REMOVE_ONLY "/out:$work\Remove.exe" @setupArgs
     if($LASTEXITCODE){throw 'Uninstaller build failed'}

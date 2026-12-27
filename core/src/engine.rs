@@ -57,6 +57,7 @@ impl Engine {
         };
         let ep = ident.bind(addr.parse()?)?;
         let discover = cfg.discover.unwrap_or(true);
+        let login_host = cfg.login_host;
         let events = Arc::new(Events::default());
         let state = Arc::new(Mutex::new(State::new(
             cfg,
@@ -67,7 +68,12 @@ impl Engine {
         state.lock().handle = Arc::downgrade(&state);
         {
             let mut s = state.lock();
-            if s.saved.agent_local && s.os != "Android" && s.enable_agent_port(true).is_err() {
+            // A boot/login-screen host never publishes the local Agent port.
+            if !login_host
+                && s.saved.agent_local
+                && s.os != "Android"
+                && s.enable_agent_port(true).is_err()
+            {
                 s.notify("本机 Agent 接口未启动，请在连接与权限中重试");
             }
         }
@@ -347,6 +353,7 @@ impl Engine {
                     .retain(|k, _| !k.starts_with(&format!("{id}/")));
                 s.recovering.remove(id);
                 s.sleeping_peers.remove(id);
+                s.saved.tablet_sleep.remove(id);
                 s.transfers.forget(id);
                 if let Some(p) = s.links.get(id) {
                     let c = p.conn.stable_id();
@@ -367,10 +374,7 @@ impl Engine {
                 s.persist()
             }
             "pause" => s.pause(b("paused")?),
-            "network_changed" => {
-                s.next_dial = std::time::Instant::now();
-                s.next_ping = s.next_dial;
-            }
+            "network_changed" => s.refresh_network(),
             "wake_display" => {
                 ensure!(s.request_wake(id), "当前设备不能唤醒这块屏幕");
             }
@@ -393,7 +397,22 @@ impl Engine {
                 s.saved.login_mouse_configured = true;
                 s.persist();
             }
+            "windows_session" => {
+                ensure!(s.os == "Windows", "仅适用于 Windows 会话");
+                s.windows_session(b("locked")?)?;
+            }
+            "windows_login" => {
+                ensure!(s.os == "Windows", "仅适用于 Windows 登录界面");
+                s.set_windows_login(b("enabled")?);
+            }
+            "windows_login_ready" => {
+                ensure!(s.os == "Windows", "仅适用于 Windows 登录界面");
+                s.set_windows_login_ready(b("enabled")?);
+            }
             "screen_off" => {
+                // A generic display or power event is never evidence of
+                // a successful unlock of the interactive Windows session.
+                ensure!(!s.windows_locked(), "请先在 Windows 本机解锁");
                 let off = b("enabled")?;
                 let wake = off
                     && matches!(s.os.as_str(), "macOS" | "Android")
@@ -519,11 +538,15 @@ impl Engine {
                 return Ok(json!({"ok":accepted}));
             }
             "receiver_ready" => {
-                let ready = b("enabled")?;
+                let ready = b("enabled")? && !s.windows_locked();
                 if v["native_ack"] == true {
                     s.native_ack = true;
                 }
-                if s.receiver_ready != ready {
+                // Lock-screen reception is owned by windows_login_ready and
+                // windows_session; an ordinary desktop readiness callback
+                // neither enables nor clears it.
+                let login_mode = s.os == "Windows" && s.locked && s.login_enabled && s.login_ready;
+                if !login_mode && s.receiver_ready != ready {
                     s.receiver_ready = ready;
                     if !ready {
                         match v["reason"].as_str() {
@@ -539,6 +562,11 @@ impl Engine {
                     s.broadcast(Message::Info(s.info()));
                     s.events.changed();
                 }
+            }
+            "windows_login_edge" => {
+                let n = |k: &str| v[k].as_f64().context("缺少鼠标位置");
+                let hit = s.windows_login_edge(strv("id")?, n("x")?, n("y")?, n("dx")?, n("dy")?);
+                return Ok(json!({"ok":true,"hit":hit}));
             }
             "cursor_lock" => {
                 let enabled = v["enabled"].as_bool().context("请选择光标锁定状态")?;

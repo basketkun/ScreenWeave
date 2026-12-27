@@ -7,14 +7,14 @@ Turn the computers, Mac and Android tablet on your desk into one seamless worksp
 Input, clipboard and file transfers travel directly over the local network with end-to-end encryption. **No account. No cloud. No root. Free and open source under Apache-2.0.**
 
 <p align="center">
-  <a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.11"><img alt="Release: v0.3.5-preview.11" src="https://img.shields.io/badge/release-v0.3.5--preview.11-2ea44f"></a>
+  <a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.12"><img alt="Release: v0.3.5-preview.12" src="https://img.shields.io/badge/release-v0.3.5--preview.12-2ea44f"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <img alt="Platforms: Windows, macOS, Android" src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Android-informational">
   <img alt="Core: Rust" src="https://img.shields.io/badge/core-Rust-dea584">
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.11">⬇ Download 0.3.5 preview 11</a></b> ·
+  <b><a href="https://github.com/basketkun/ScreenWeave/releases/tag/v0.3.5-preview.12">⬇ Download 0.3.5 preview 12</a></b> ·
   <a href="README_zh.md">中文</a> ·
   <a href="#why-screenweave">Why ScreenWeave?</a> ·
   <a href="#features">Features</a> ·
@@ -27,7 +27,7 @@ Input, clipboard and file transfers travel directly over the local network with 
 
 ![ScreenWeave screen layout: two Windows displays on either side of a Mac, with an Android tablet above](docs/previews/desktop.png)
 
-> **0.3.5 preview 11.** Fixes a Mac regression that could send the pointer straight back when entering a Windows or Android screen. Movement back to the Mac now accounts for conflicting cursor and hardware directions. Mac build 34 keeps the signed pairing service from build 32. Windows and Android packages are unchanged.
+> **0.3.5 preview 12.** A paired Mac (build 41) can control the Windows lock screen after you enable the option under Keyboard and Mouse on Windows 0.3.5.34. Windows still verifies your credentials. First sign-in after a cold boot has yet to be tested on hardware.
 
 ## Why ScreenWeave?
 
@@ -50,6 +50,7 @@ Input, clipboard and file transfers travel directly over the local network with 
 - **Encrypted local connections.** Devices pair with a one-time four-digit code and talk over QUIC with mutual TLS 1.3. Unpaired devices cannot send input.
 - **No router? No problem.** Use an Android local hotspot, or Bluetooth direct connection on supported devices. Temporary pairings expire on disconnect or after two hours.
 - **Wake on approach.** Moving toward a sleeping Mac or Android device can ask it to wake the screen. Secure lock screens still require you to unlock them yourself.
+- **Windows sign-in keyboard and mouse.** After a one-time confirmation on the Windows PC, a permanently paired Mac can operate the Windows lock-screen PIN and first sign-in screen over the existing LAN pairing, with no extra software. Windows still verifies the credential; clipboard, files and Agent pause during sign-in.
 - **Local MCP interface for AI assistants.** Ask a connected assistant to click a button on a paired device. It works on accessible control labels, not screenshots, and access can be revoked per device.
 - **Emergency stop.** Press **Ctrl + Alt + Esc** (Windows) or **Control + Option + Esc** (macOS) to take back control instantly.
 
@@ -60,7 +61,7 @@ Input, clipboard and file transfers travel directly over the local network with 
 | Windows | Windows x64 | Use the installer or extract the entire portable ZIP. Choose automatic startup in the installer or under Keyboard and Mouse. No separate .NET installation is needed. No Authenticode signature. |
 | macOS | macOS 14 or later, Apple Silicon | Source build in this preview. Accessibility permission to receive input; Input Monitoring when the Mac provides the keyboard and mouse. |
 | Android | Android 9 or later, ARM64 | Enable the ScreenWeave accessibility service. Text entry works in compatible focused editors. Restricted fields and some custom views may block it. |
-| Android TV | Android 7 or later, ARMv7 or ARM64 | [One TV APK](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.11/ScreenWeave-Android-TV.apk) for both architectures. Set it up with the remote, then type the TV code on your computer. |
+| Android TV | Android 7 or later, ARMv7 or ARM64 | [One TV APK](https://github.com/basketkun/ScreenWeave/releases/download/v0.3.5-preview.12/ScreenWeave-Android-TV.apk) for both architectures. Set it up with the remote, then type the TV code on your computer. |
 
 ## Quick start
 

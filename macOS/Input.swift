@@ -76,6 +76,23 @@ private final class EmergencyShortcut {
 final class InputBridge {
   let h: UInt64
   weak var board: ClipboardBridge?
+  private weak var windowsLogin: WindowsLogin?
+  private var loginEscape = false
+  private var loginHeld = Set<Int>()
+  private var loginCooldown: UInt64 = 0
+  func connectLogin(_ login: WindowsLogin) {
+    windowsLogin = login
+    login.returned = { [weak self] in
+      guard let self else { return }
+      self.loginHeld.removeAll()
+      self.physicalMods.removeAll()
+      self.loginCooldown = DispatchTime.now().uptimeNanoseconds + 220_000_000
+      self.capture(false)
+      self.board?.setInputProtection(self.protectedInput)
+      self.updateProtectionTimer()
+    }
+  }
+
   private var tap: CFMachPort?, port: CFRunLoopSource?
   private let shortcut = EmergencyShortcut()
   private(set) var tapMask: CGEventMask = 0
@@ -83,17 +100,20 @@ final class InputBridge {
   private var watchingPeer = false
   private var nextMouseNumber: Int64 = 0
   private var mouseNumbers = [Int: Int64]()
-  // A dedicated Quartz source avoids sharing the event state with local HID.
-  // Explicitly admit hardware input both after posting and throughout a drag.
-  private let posting: CGEventSource? = {
-    guard let source = CGEventSource(stateID: .privateState) else { return nil }
-    source.userData = signature
+  // Injected events use a private state. A return warp has no event
+  // argument and uses the combined session instead. As in Input Leap,
+  // enable local motion before placing the cursor back on the source.
+  private static func pointerSource(_ state: CGEventSourceStateID) -> CGEventSource? {
+    guard let source = CGEventSource(stateID:state) else { return nil }
+    if state == .privateState { source.userData = signature }
     source.localEventsSuppressionInterval = 0
     let all: CGEventFilterMask = [.permitLocalMouseEvents, .permitLocalKeyboardEvents, .permitSystemDefinedEvents]
     source.setLocalEventsFilterDuringSuppressionState(all, state: .eventSuppressionStateSuppressionInterval)
     source.setLocalEventsFilterDuringSuppressionState(all, state: .eventSuppressionStateRemoteMouseDrag)
     return source
-  }()
+  }
+  private let posting = InputBridge.pointerSource(.privateState)
+  private lazy var returnSource = InputBridge.pointerSource(.combinedSessionState)
   var permissionLost: () -> Void = {}
   var localControl: () -> Void = {}
   var inputUnavailable: () -> Void = {}
@@ -134,7 +154,7 @@ final class InputBridge {
   func gesture(_ event: MasterGesture.Phase) {
     let origin = gestureOrigin
     gestureOrigin = nil
-    guard !locked, !secure, Self.permitted, Self.canListen, pressed.isEmpty,
+    guard windowsLogin?.active != true, !locked, !secure, Self.permitted, Self.canListen, pressed.isEmpty,
       sentKeys.isEmpty, physicalMods.isEmpty, buttons.isEmpty else { return }
     #if !SW_INPUT_TEST
       guard NSEvent.pressedMouseButtons == 0,
@@ -181,6 +201,7 @@ final class InputBridge {
     static var testListen = true
     var testPeerActive: Bool { watchingPeer }
     var testPostingSource: CGEventSource? { posting }
+    var testReturnSource: CGEventSource? { returnSource }
     func testEmergency() { shortcut.fire() }
     var testSecure = false
     var testLocked = false
@@ -292,7 +313,7 @@ final class InputBridge {
   }
   func update(_ state: J, needPaste: Bool) {
     let l = state.o("layout")
-    let send = state.b("can_capture")
+    let send = state.b("can_capture") || windowsLogin?.observing == true
     let mouse = send && l.b("mouse"), keyboard = send && l.b("keys")
     let receive = state.b("can_receive")
     let capturing = mouse || keyboard
@@ -390,7 +411,7 @@ final class InputBridge {
   // macOS may stop delivering key-up completely on entry to secure input.
   // Watch only while a key is held or protection is active. No idle polling.
   private func updateProtectionTimer() {
-    guard protectedInput || !pressed.isEmpty || !sentKeys.isEmpty else {
+    guard protectedInput || windowsLogin?.active == true || !pressed.isEmpty || !sentKeys.isEmpty else {
       protectionTimer?.invalidate()
       protectionTimer = nil
       return
@@ -416,6 +437,7 @@ final class InputBridge {
     if next != protectedInput {
       protectedInput = next
       if next {
+        windowsLogin?.finish()
         gestureOrigin = nil
         // Never capture local typing during Secure Event Input.
         releaseKeys()
@@ -432,6 +454,8 @@ final class InputBridge {
     return next
   }
   func stop(allowReleaseEvents: Bool = true) {
+    windowsLogin?.finish()
+    loginEscape = false
     gestures(false)
     loginActive = false
     enabled = false
@@ -454,6 +478,12 @@ final class InputBridge {
     if e.getIntegerValueField(.eventSourceUserData) == signature { return false }
     let keyboard = kind == .keyDown || kind == .keyUp || kind == .flagsChanged
     guard enabled || keyboard else { return false }
+    if windowsLogin?.active == true && locked { windowsLogin?.finish(); return false }
+    #if !SW_INPUT_TEST
+      // App-generated clicks or keystrokes must never be sent to a bonded
+      // keyboard, even if they arrive while the user is signing in.
+      if windowsLogin?.active == true && e.getIntegerValueField(.eventSourceUnixProcessID) != 0 { return false }
+    #endif
     if keyboard && locked { return false }
     let protecting = syncProtection()
     if protecting && (keyboard || locked) { return false }
@@ -467,6 +497,24 @@ final class InputBridge {
       let key = Int(e.getIntegerValueField(.keyboardEventKeycode))
       if enabled && kind == .keyDown && key == 53 && e.flags.contains([.maskControl, .maskAlternate]) {
         emergencyStop()
+        return true
+      }
+      if key == 53 && kind == .keyUp && loginEscape { loginEscape = false; return true }
+      if let login = windowsLogin, login.active {
+        if key == 53 && kind == .keyDown {
+          loginEscape = true; login.finish(); return true
+        }
+        guard let usage = macToHID[key] else { return true }
+        if kind == .flagsChanged {
+          if usage == 57 { login.key(usage,down:true); login.key(usage,down:false) }
+          else if let flag = modifierFlags[usage] {
+            let down = e.flags.contains(flag) && !loginHeld.contains(usage)
+            if down { loginHeld.insert(usage) } else { loginHeld.remove(usage) }
+            login.key(usage,down:down)
+          }
+        } else if e.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+          login.key(usage,down:kind == .keyDown)
+        }
         return true
       }
       if kind == .keyDown && key == 9
@@ -502,6 +550,10 @@ final class InputBridge {
       // Quartz already applies the system pointer speed to these fields.
       // During capture, its absolute position can be pinned, clipped or one
       // event behind. Never move the hidden pointer to manufacture travel.
+      if let login = windowsLogin, login.active {
+        login.move(reported.dx,reported.dy)
+        return true
+      }
       if remote || relativePending {
         awayPoint = point
         let consumed = send(5, 0, 0, reported.dx, reported.dy)
@@ -511,6 +563,7 @@ final class InputBridge {
       let origin = previous ?? CGEvent(source: nil)?.location ?? point
       var delta = reported
       var hardware = CGVector.zero
+      let wasPinned = recentWarp?.pinned == true
       if var warp = recentWarp {
         let now = DispatchTime.now().uptimeNanoseconds
         let expired = warp.expired(now)
@@ -521,16 +574,36 @@ final class InputBridge {
         // pause, not the short-lived absolute coordinate filter.
         hardware = CGVector(dx:e.getDoubleValueField(.eventUnacceleratedPointerMovementX),
                             dy:e.getDoubleValueField(.eventUnacceleratedPointerMovementY))
+        warp.trackLanding(point, from:origin, reported:reported, hardware:hardware)
         let corrected = warp.compensate(reported, at:point, from:origin)
-        recentWarp = expired ? nil : warp
-        if corrected != reported && (!expired || (point == origin && corrected == .zero)) {
+        recentWarp = expired && !warp.pinned ? nil : warp
+        if corrected != reported && (!expired || warp.pinned || (point == origin && corrected == .zero)) {
           delta = corrected
           if delta == .zero && point == origin && hardware == .zero { return true }
         }
       }
       let motion = PointerStep(from:origin, to:point, reported:delta,
-                               afterWarp:recentWarp != nil, displays:localBounds,
-                               hardware:hardware, original:reported)
+                               afterWarp:recentWarp != nil || wasPinned, displays:localBounds,
+                               hardware:hardware, original:reported, pinned:recentWarp?.pinned == true)
+      if loginCooldown > 0 {
+        if DispatchTime.now().uptimeNanoseconds < loginCooldown { previous = point; return false }
+        loginCooldown = 0
+      }
+      if let login = windowsLogin, login.observing, !protecting, kind == .mouseMoved,
+        let local = localBounds.first(where:{ $0.contains(origin) }) {
+        if local.insetBy(dx:8,dy:8).contains(origin) { login.interior() }
+        if login.armed, !local.contains(CGPoint(x:origin.x + motion.dx,y:origin.y + motion.dy)),
+          canStartLogin(e),
+          Native.send(h,["op":"windows_login_edge","id":login.peer,"x":origin.x,"y":origin.y,
+                         "dx":motion.dx,"dy":motion.dy]).b("hit"), login.enter() {
+          board?.setInputProtection(true)
+          gestureOrigin = nil
+          capture(true)
+          updateProtectionTimer()
+          login.move(motion.dx,motion.dy)
+          return true
+        }
+      }
       let consume = send(0, origin.x, origin.y, motion.dx, motion.dy)
       if consume {
         relativePending = true
@@ -541,10 +614,12 @@ final class InputBridge {
         if point != motion.position { e.location = motion.position }
         // Keep the event seen by local apps consistent with the correction,
         // leaving unrelated axes and ordinary local input untouched.
-        if delta.dx != reported.dx || hardware.dx * reported.dx < 0 {
+        if delta.dx != reported.dx || hardware.dx * reported.dx < 0
+            || (recentWarp?.pinned == true && motion.dx != reported.dx) {
           e.setDoubleValueField(.mouseEventDeltaX, value:motion.dx)
         }
-        if delta.dy != reported.dy || hardware.dy * reported.dy < 0 {
+        if delta.dy != reported.dy || hardware.dy * reported.dy < 0
+            || (recentWarp?.pinned == true && motion.dy != reported.dy) {
           e.setDoubleValueField(.mouseEventDeltaY, value:motion.dy)
         }
       }
@@ -555,11 +630,13 @@ final class InputBridge {
         smooth ? .scrollWheelEventPointDeltaAxis2 : .scrollWheelEventDeltaAxis2)
       let y = e.getDoubleValueField(
         smooth ? .scrollWheelEventPointDeltaAxis1 : .scrollWheelEventDeltaAxis1)
+      if let login = windowsLogin, login.active { login.scroll(smooth ? y / 12 : y); return true }
       return send(2, 0, 0, smooth ? x / 12 : x, smooth ? y / 12 : y)
     case .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseUp, .rightMouseUp,
       .otherMouseUp:
       let code = Int(e.getIntegerValueField(.mouseEventButtonNumber)) + 1
       let down = kind == .leftMouseDown || kind == .rightMouseDown || kind == .otherMouseDown
+      if let login = windowsLogin, login.active { login.button(code,down:down); return true }
       if !(1...5).contains(code) { return false }
       if code == 4 || code == 5 {
         if !down && mappedButtons.remove(code) != nil { return true }
@@ -580,7 +657,19 @@ final class InputBridge {
     default: return false
     }
   }
+  private func canStartLogin(_ e: CGEvent) -> Bool {
+    guard physicalMods.isEmpty, sentKeys.isEmpty, mappedButtons.isEmpty, !locked,
+      e.flags.intersection([.maskControl,.maskShift,.maskAlternate,.maskCommand]).isEmpty else { return false }
+    #if SW_INPUT_TEST
+      return true
+    #else
+      // Do not split a local drag or a key already held before crossing.
+      guard NSEvent.pressedMouseButtons == 0, e.getIntegerValueField(.eventSourceUnixProcessID) == 0 else { return false }
+      return !(0..<128).contains { CGEventSource.keyState(.hidSystemState,key:CGKeyCode($0)) }
+    #endif
+  }
   func capture(_ enabled: Bool) {
+    if !enabled && windowsLogin?.active == true { windowsLogin?.finish(); return }
     if enabled && !self.enabled { return }
     let changed = remote != enabled
     if changed { gestureOrigin = nil }
@@ -667,6 +756,7 @@ final class InputBridge {
       // Position the hidden cursor first. Releasing it before the warp can
       // reveal the old edge and admit a new crossing between two callbacks.
       let returning = remote || relativePending || hiddenDisplay != nil
+      if returning { returnSource?.localEventsSuppressionInterval = 0 }
       // Use the last observed hidden point, never the old local edge.
       // Query the live cursor only for a warp, not on every motion.
       #if SW_INPUT_TEST

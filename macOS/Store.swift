@@ -42,6 +42,7 @@ final class Store: ObservableObject {
     return (event, follow.isEmpty ? nil : follow)
   }
   let fileProgress = TransferProgress()
+  let windowsLogin = WindowsLogin()
   private var preparingFiles = 0
   private let fileReader = DispatchQueue(label: "local.screenweave.send", qos: .userInitiated)
   @Published var v: J = [:]
@@ -85,6 +86,48 @@ final class Store: ObservableObject {
     if needsInput { return needsReopen ? "键鼠待重启" : "键鼠待授权" }
     return v.s("status", "未启动")
   }
+  // Only the authenticated layout knows whether this Mac actually shares
+  // an available edge. Discovery and an offline PC say nothing about login.
+  static func windowsHint(_ peer: J, in state: J) -> String? {
+    guard peer.s("os") == "Windows", !peer.b("temporary"), state.b("source"),
+      state.o("layout").b("mouse") else { return nil }
+    if !peer.b("online") { return peer.b("reconnecting") ? "正在重连" : "等待屏间上线" }
+    let info = peer.o("info")
+    if info.b("login_input") {
+      guard !info.b("halted") else { return "对方已暂停" }
+      guard peer.b("ready") else { return "同步设备中" }
+      if state.b("remote") && peer.s("id") == state.s("focus") { return "正在控制 Windows 登录界面" }
+      guard state.b("source") else { return "Windows 登录界面" }
+      guard state.o("layout").b("keys") else { return "登录需同时共享键盘和鼠标" }
+      guard !state.b("cursor_locked") else { return nil }
+      switch peer.s("desktop_edge") {
+      case "up": return "向上穿屏输入"
+      case "down": return "向下穿屏输入"
+      case "left": return "向左穿屏输入"
+      case "right": return "向右穿屏输入"
+      default: return "碰边操作 Windows 登录界面"
+      }
+    }
+    if info.b("locked") { return "请在 Windows 上解锁" }
+    if info.b("halted") { return "对方已暂停" }
+    if info.b("screen_off") { return "已连接 · 息屏" }
+    guard peer.b("ready") else { return "同步设备中" }
+    if info.b("pointer_blocked") { return "暂时无法接管" }
+    guard info.b("control") else { return "等待接收键鼠" }
+    if state.b("remote") && peer.s("id") == state.s("focus") { return "正在控制" }
+    guard !state.b("remote"), !state.b("cursor_locked") else { return nil }
+    switch peer.s("desktop_edge") {
+    case "up": return "向上穿屏"
+    case "down": return "向下穿屏"
+    case "left": return "向左穿屏"
+    case "right": return "向右穿屏"
+    default: return nil
+    }
+  }
+  func windowsHint(_ peer: J) -> String? {
+    guard !localHold, !settingsOpen, !needsInput, !windowsLogin.active else { return nil }
+    return Self.windowsHint(peer, in: v)
+  }
   var accessHint: String {
     if permissions { return captureAccess ? "本机已获得所需权限" : "可以接收键鼠，本机点击会收回控制。" }
     if needsReopen { return "权限已生效，重新打开屏间即可使用键鼠。" }
@@ -117,6 +160,7 @@ final class Store: ObservableObject {
       input?.endLogin()
       nativeAccepted = false
       if policy.blocked {
+        windowsLogin.finish()
         input?.stop(allowReleaseEvents: false)
         board?.invalidate()
         keyboardProtected = false
@@ -232,6 +276,13 @@ final class Store: ObservableObject {
       board.onNotice = { [weak self] msg in self?.present(msg) }
       input = InputBridge(h) { [weak self] in self?.present("已暂停共享，键鼠已回到本机") }
       input.board = board
+      input.connectLogin(windowsLogin)
+      windowsLogin.activityChanged = { [weak self] in
+        DispatchQueue.main.async { [weak self] in self?.onRefresh() }
+      }
+      windowsLogin.availabilityChanged = { [weak self] in
+        DispatchQueue.main.async { [weak self] in self?.refresh() }
+      }
       configureInputSafety()
       input.protectionChanged = { [weak self] active in
         guard let self else { return }
@@ -322,6 +373,7 @@ final class Store: ObservableObject {
   }
   func canQuitForUpdate() -> Bool {
     guard handle != 0, !done, !blocked, !powerSuspended, !keyboardProtected,
+      !windowsLogin.active, !windowsLogin.pairing,
       dragging.isEmpty, preparingFiles == 0, !confirmReset, !add else { return false }
     return Self.idleForUpdate(Native.send(handle, ["op": "state"]))
   }
@@ -332,6 +384,7 @@ final class Store: ObservableObject {
     localReturn?.invalidate()
     power.stop()
     bluetooth.close()
+    windowsLogin.shutdown()
     input?.stop()
     MasterGesturePort.finish()
     let old = handle
@@ -411,6 +464,7 @@ final class Store: ObservableObject {
     for job in activeFiles { counters[job.s("id")] = job.n("bytes") }
     if counters != fileProgress.values { fileProgress.values = counters }
     v = state
+    windowsLogin.update(state,available:ready && !blocked && !powerSuspended)
     power.update(state)
     if !active || !prefs.b("control") || !state.a("devices").contains(where: { $0.b("ready") }) {
       power.cancelWake()
@@ -487,7 +541,10 @@ final class Store: ObservableObject {
     switch kind {
     case "progress": fileProgress.update(e.s("id"), e.n("bytes"))
     case "changed": refresh()
-    case "agent_scan": AgentAccess.scan(e,handle:handle,displays:v.a("displays"))
+    case "agent_scan":
+      if windowsLogin.active {
+        _ = Native.send(handle,["op":"agent_resolve","request":e.s("request"),"protected":true,"items":[]])
+      } else { AgentAccess.scan(e,handle:handle,displays:v.a("displays")) }
     case "release": input.release()
     case "capture":
       input.capture(e.b("enabled"))

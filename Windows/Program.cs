@@ -31,6 +31,8 @@ sealed class Program : Application {
     internal JsonObject Prefs=>State.O("prefs");
     internal string Me=>State.S("id");
     internal bool Leader=>State.B("is_leader");
+    bool loginBusy;
+    internal bool LoginBusy=>loginBusy;
     internal static bool WaitingForFile(JsonObject j)=>j.S("type")=="inbox"&&j.S("direction")=="in"&&!j.B("started")&&!j.B("auto_accepting");
     internal int WaitingFiles=>State.A("transfers").Count(WaitingForFile);
     internal IEnumerable<JsonObject> Peers=>State.A("devices");
@@ -63,10 +65,12 @@ sealed class Program : Application {
             var sharedKeyboard=SharedKeyboard.SelfTest();
             var pointerLanding=Input.LandingSelfTest();
             var pointerContinuity=Input.ContinuitySelfTest();
+            var sessionRecovery=SessionGate.SelfTest(core);
             var pointerRecovery=Input.RecoverySelfTest();
             var adminInput=Input.AdminSelfTest();
             var pairedLink=Input.AdminLinkSelfTest();
             var inputComponent=Input.ComponentSelfTest(temp.FullName);
+            var loginPackage=LoginPackage.SelfTest();
             var backpressure=Input.AdminBackpressureTest();
             var autoRestore=AdminRecovery.SelfTest().GetAwaiter().GetResult();
             var inputLoop=independentInput&&InputLoop.SelfTest()&&MouseHookHealth.SelfTest()&&buttonRecovery&&Input.MotionSelfTest();
@@ -85,8 +89,8 @@ sealed class Program : Application {
             var explorerSend=ExplorerSend.SelfTest();
             var deviceShortcuts=DeviceShortcuts.SelfTest(temp.FullName);
             var filePreparation=FilePreparation.SelfTest();
-            var success=pointerContinuity&&autoRestore&&inputComponent&&backpressure&&mixedWindows&&pointerDispatch&&sharedKeyboard&&pairedLink&&adminInput&&pointerRecovery&&pointerLanding&&loginStartup&&filePreparation&&deviceShortcuts&&explorerSend&&fileInbox&&localConfig&&updates&&inputLoop&&radio&&mouseProfiles&&safe&&monitorIds&&KeyMap.FromVk[67]==6&&KeyMap.ToVk[25]==86&&state.O("layout").A("screens").Count()==ds.Count;
-            File.WriteAllText(file,JsonSerializer.Serialize(new{success,pointerContinuity,autoRestore,inputComponent,backpressure,mixedWindows,pointerDispatch,sharedKeyboard,pairedLink,adminInput,pointerRecovery,pointerLanding,loginStartup,explorerSend,deviceShortcuts,filePreparation,fileInbox,safe,monitorIds,mouseProfiles,inputLoop,independentInput,buttonRecovery,localConfig,updates,radio,session=Process.GetCurrentProcess().SessionId,displays=ds.Select(d=>new{d.w,d.h,d.x,d.y,d.rotation,d.scale,mirror=d.mirrors.Length}),mapped=KeyMap.ToVk.Count}));
+            var success=loginPackage&&sessionRecovery&&pointerContinuity&&autoRestore&&inputComponent&&backpressure&&mixedWindows&&pointerDispatch&&sharedKeyboard&&pairedLink&&adminInput&&pointerRecovery&&pointerLanding&&loginStartup&&filePreparation&&deviceShortcuts&&explorerSend&&fileInbox&&localConfig&&updates&&inputLoop&&radio&&mouseProfiles&&safe&&monitorIds&&KeyMap.FromVk[67]==6&&KeyMap.ToVk[25]==86&&state.O("layout").A("screens").Count()==ds.Count;
+            File.WriteAllText(file,JsonSerializer.Serialize(new{success,loginPackage,sessionRecovery,pointerContinuity,autoRestore,inputComponent,backpressure,mixedWindows,pointerDispatch,sharedKeyboard,pairedLink,adminInput,pointerRecovery,pointerLanding,loginStartup,explorerSend,deviceShortcuts,filePreparation,fileInbox,safe,monitorIds,mouseProfiles,inputLoop,independentInput,buttonRecovery,localConfig,updates,radio,session=Process.GetCurrentProcess().SessionId,displays=ds.Select(d=>new{d.w,d.h,d.x,d.y,d.rotation,d.scale,mirror=d.mirrors.Length}),mapped=KeyMap.ToVk.Count}));
             return success?0:1;
         }catch(Exception e){File.WriteAllText(file,e.ToString());return 2;}
         finally{try{temp.Delete(true);}catch{}}
@@ -202,7 +206,7 @@ sealed class Program : Application {
                 &&!ShellLinks.Login(ShellLinks.LoginPath(),Environment.ProcessPath!,true,previous))
                 app.Notice("登录启动项未能随版本更新，请在键鼠共享中检查");
             if(selection!=null)app.Dispatcher.BeginInvoke(()=>app.ChooseFromMenu(selection));
-            else if(!replacing&&!args.Contains("--background"))app.Open();
+            else if(!replacing&&!args.Contains(ShellLinks.Background))app.Open();
             if(requestAdmin)app.Dispatcher.BeginInvoke(app.Input.ConfirmUpgrade,DispatcherPriority.ApplicationIdle);
             else app.Dispatcher.BeginInvoke(app.Input.RestoreAdmin,DispatcherPriority.ApplicationIdle);
             ExplorerSend.Listen((request,stop)=>app.Dispatcher.InvokeAsync(()=>app.ReceiveExplorer(request),
@@ -237,7 +241,6 @@ sealed class Program : Application {
         SystemEvents.UserPreferenceChanged+=ThemeChanged;
         SystemEvents.DisplaySettingsChanged+=DisplayChanged;
         SystemEvents.PowerModeChanged+=PowerChanged;
-        SystemEvents.SessionSwitch+=SessionChanged;
         Input.WatchDesktop();
         shortcuts=DeviceShortcuts.Installed();
         Refresh();Core.Listen(Dispatcher,Input.Native,ProcessEvent);
@@ -245,20 +248,85 @@ sealed class Program : Application {
             LocalUpdate.Idle(Core.Send(new{op="state"}),Input.AdminActive||Input.AdminPending),()=>Shutdown());
     }
     internal static bool LoginEnabled=>ShellLinks.LoginOwned(ShellLinks.LoginPath(),Environment.ProcessPath!);
-    internal static bool StartupDisabled{
-        get{
-            try{
-                // Respect a Task Manager override. Only Windows changes this value.
-                const string key=@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
-                return Microsoft.Win32.Registry.GetValue(key,"屏间.lnk",null) is byte[] flags&&flags.Length>0&&flags[0] is 3 or 7;
-            }catch{return false;}
-        }
-    }
+    internal static bool StartupDisabled=>!ShellLinks.LoginAllowed();
     internal void SetLogin(bool enabled){
         var changed=ShellLinks.Login(ShellLinks.LoginPath(),Environment.ProcessPath!,enabled,"");
         desk?.RefreshState();
         if(!changed)Notice("无法更改登录启动项。请检查启动文件夹中的同名快捷方式。");
         else if(enabled&&StartupDisabled)Notice("Windows 已禁用此启动项，请在系统「设置 → 应用 → 启动」中允许屏间。");
+    }
+    // ---- login-screen keyboard/mouse (login service managed by LoginPackage) ----
+    // Called only after the user confirmed the UAC prompt for install/update.
+    internal void EnableLoginInput(){
+        if(loginBusy||LoginPackage.Busy)return;
+        string identity;
+        try{identity=Engine.ExportIdentity();}catch{Notice("无法读取本机身份，登录界面键鼠未更改");return;}
+        loginBusy=true;Notice("正在等待 Windows 确认…");desk?.RefreshState();
+        _=Task.Run(()=>{
+            LoginChange change;
+            try{change=LoginPackage.Install(identity);}catch{change=LoginChange.Failed;}
+            if(change==LoginChange.Done){
+                try{if(File.Exists(LoginPackage.DisabledPath))File.Delete(LoginPackage.DisabledPath);}catch{}
+                if(File.Exists(LoginPackage.DisabledPath))change=LoginChange.Failed;
+            }
+            Dispatcher.BeginInvoke(new Action(()=>{
+                loginBusy=false;
+                if(closing)return;
+                if(change==LoginChange.Done){
+                    ApplyLoginPreference(true);
+                    Notice("已启用。锁屏和开机后可从已配对 Mac 碰边输入。");
+                }else if(change==LoginChange.Cancelled)Notice("已取消，登录界面键鼠未更改");
+                else Notice("未能启用登录界面键鼠，请检查 Windows 提示后重试");
+                desk?.RefreshState();
+            }));
+        });
+    }
+    // Resume a paused installation without another UAC prompt.
+    internal void ResumeLoginInput(){
+        if(loginBusy||LoginPackage.Busy||!LoginPackage.Installed)return;
+        try{if(File.Exists(LoginPackage.DisabledPath))File.Delete(LoginPackage.DisabledPath);}catch{}
+        if(File.Exists(LoginPackage.DisabledPath)){Notice("无法恢复登录界面键鼠，请检查本地设置文件");return;}
+        ApplyLoginPreference(true);
+        Notice("已重新启用。锁屏和开机后可从已配对 Mac 碰边输入。");
+        desk?.RefreshState();
+    }
+    internal void DisableLoginInput(){
+        if(loginBusy||LoginPackage.Busy||!LoginPackage.Installed)return;
+        try{
+            Directory.CreateDirectory(Engine.Folder);
+            using var file=new FileStream(LoginPackage.DisabledPath,FileMode.Create,FileAccess.Write,FileShare.Read);
+            file.WriteByte((byte)'\n');
+        }catch{Notice("无法保存登录界面设置");return;}
+        ApplyLoginPreference(false);
+        Notice("已暂停登录界面键鼠，可随时重新启用");
+        desk?.RefreshState();
+    }
+    internal void RemoveLoginInput(){
+        if(loginBusy||LoginPackage.Busy)return;
+        loginBusy=true;Notice("正在等待 Windows 确认…");desk?.RefreshState();
+        _=Task.Run(()=>{
+            LoginChange change;
+            try{change=LoginPackage.Remove();}catch{change=LoginChange.Failed;}
+            if(change==LoginChange.Done){
+                try{Directory.CreateDirectory(Engine.Folder);File.WriteAllText(LoginPackage.DisabledPath,"\n");}catch{}
+            }
+            Dispatcher.BeginInvoke(new Action(()=>{
+                loginBusy=false;
+                if(closing)return;
+                if(change==LoginChange.Done){ApplyLoginPreference(false);Notice("已移除登录界面键鼠服务");}
+                else if(change==LoginChange.Cancelled)Notice("已取消，登录服务未更改");
+                else Notice("未能移除登录服务，请检查 Windows 提示后重试");
+                desk?.RefreshState();
+            }));
+        });
+    }
+    // The preference file is authoritative; Input re-reads it and updates the
+    // core (windows_login / windows_login_ready) and its login proxy.
+    internal void ApplyLoginPreference(bool enabled){
+        if(closing)return;
+        try{Core.Send(new{op="windows_login",enabled});}catch{}
+        try{Input.RefreshLoginFeature();}catch{}
+        Refresh();
     }
     void BuildMenu(Forms.ContextMenuStrip menu){
         menu.Items.Clear();
@@ -269,7 +337,7 @@ sealed class Program : Application {
             menu.Items.Add(title,null,(_,_)=>{if(Input.AdminActive)Input.StopAdmin();else{Open();desk?.Navigate(1);}}).Enabled=!Input.AdminPending;
         }
         bool login=LoginEnabled;
-        var startup=new Forms.ToolStripMenuItem("登录后在托盘运行"){Checked=login};
+        var startup=new Forms.ToolStripMenuItem(login&&StartupDisabled?"登录自启（Windows 已禁用）":"登录后在托盘运行"){Checked=login};
         startup.Click+=(_,_)=>SetLogin(!login);
         menu.Items.Add(startup);
         menu.Items.Add(State.B("active")?"暂停共享":"恢复共享",null,(_,_)=>Toggle());
@@ -372,10 +440,6 @@ sealed class Program : Application {
         if(args.Mode==PowerModes.Resume)Dispatcher.BeginInvoke(Input.RestoreAdmin,DispatcherPriority.ApplicationIdle);
         if(args.Mode is PowerModes.Suspend or PowerModes.Resume)Dispatcher.BeginInvoke(()=>Command(new{op="suspend",enabled=args.Mode==PowerModes.Suspend}));
     }
-    void SessionChanged(object? _,SessionSwitchEventArgs args){
-        if(args.Reason==SessionSwitchReason.SessionUnlock)Dispatcher.BeginInvoke(Input.RestoreAdmin,DispatcherPriority.ApplicationIdle);
-        if(args.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionUnlock)Dispatcher.BeginInvoke(()=>Command(new{op="suspend",enabled=args.Reason==SessionSwitchReason.SessionLock}));
-    }
     internal void Notice(string text){
         if(closing||string.IsNullOrWhiteSpace(text))return;
         if(pairing!=null)pairing.Status(text);else if(desk!=null)desk.Status(text);
@@ -415,7 +479,12 @@ sealed class Program : Application {
     }
     void ProcessEvent(JsonObject e){
         if(closing)return;
-        switch(e.S("kind")){
+        var kind=e.S("kind");
+        if(Input.SessionBlocked&&EventDelivery.SessionEvent(kind)){
+            ClipboardBridge.DiscardImage(e);
+            return;
+        }
+        switch(kind){
             case "progress":
                 string job=e.S("id");double bytes=e.D("bytes");
                 var active=State.A("transfers").FirstOrDefault(t=>t.S("id")==job&&t.B("started"));
@@ -451,7 +520,8 @@ sealed class Program : Application {
         else{cover?.Close();cover=null;}
     }
     void Refresh(){
-        State=Core.Send(new{op="state"});shortcuts?.Update(State);fileTargetsChanged?.Invoke();Board.UpdateSession(State);Board.Prune(State);Input.Update(State);
+        int sessionRevision=Input.SessionRevision;
+        State=Core.Send(new{op="state"});shortcuts?.Update(State);fileTargetsChanged?.Invoke();Board.UpdateSession(State);Board.Prune(State);Input.Update(State,sessionRevision);
         if(tray!=null)tray.Text="屏间 · "+(WaitingFiles>0?$"{WaitingFiles} 个文件请求待接收":State.A("transfers").Any(t=>t.S("direction")=="out"&&t.S("type")=="inbox")?"正在发送或等待接收":State.B("cursor_locked")?"光标已锁定":State.S("status"));
         if(State.A("pending").Any()&&pairing==null)Pair();
         pairing?.RefreshPeers();desk?.RefreshState();
@@ -460,7 +530,7 @@ sealed class Program : Application {
     void Cleanup(){
         if(closing)return;closing=true;localUpdate?.Dispose();
         SystemEvents.UserPreferenceChanged-=ThemeChanged;
-        SystemEvents.DisplaySettingsChanged-=DisplayChanged;SystemEvents.PowerModeChanged-=PowerChanged;SystemEvents.SessionSwitch-=SessionChanged;
+        SystemEvents.DisplaySettingsChanged-=DisplayChanged;SystemEvents.PowerModeChanged-=PowerChanged;
         if(beacon!=null){try{if(!beacon.HasExited)beacon.Kill();}catch{}beacon.Dispose();beacon=null;}
         sendMenu?.Dispose();screenChange.Stop();connection?.Dispose();Input?.Dispose();shortcuts?.Dispose();Core?.Dispose();if(tray!=null){tray.Visible=false;tray.Dispose();}
     }

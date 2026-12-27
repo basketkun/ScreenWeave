@@ -228,6 +228,39 @@ do {
     }
   }
   print("PASS 64 fractional and accelerated vectors, simultaneous warp, clipped reverse and expiry")
+  // At the end of a diagonal, one axis can reverse before the other.
+  // The unchanged landing must not win over a genuine reverse or a stop.
+  var tracked = 0
+  for vertical in [false,true] {
+    for sign: CGFloat in [-1,1] {
+      for inset: CGFloat in [1,9,52] {
+        let landing = vertical
+          ? CGPoint(x:display.midX, y:sign > 0 ? display.minY + inset : display.maxY - 1 - inset)
+          : CGPoint(x:sign > 0 ? display.minX + inset : display.maxX - 1 - inset,y:display.midY)
+        var warp = PointerWarp(from:middle,to:landing,stamp:1_000_000_000)
+        var last = landing
+        for i in 0..<64 {
+          let speed: CGFloat = i < 24 ? 8 : i < 44 ? 0 : -7
+          let raw: CGFloat = speed == 0 ? 0 : speed > 0 ? 4 : -3
+          let delta = vertical ? CGVector(dx:1,dy:sign*speed) : CGVector(dx:sign*speed,dy:1)
+          let device = vertical ? CGVector(dx:1,dy:sign*raw) : CGVector(dx:sign*raw,dy:1)
+          let now = UInt64(1_000_000_000 + i * 7_000_000)
+          warp.trackLanding(landing,from:last,reported:delta,hardware:device)
+          let step = PointerStep(from:last,to:landing,reported:delta,afterWarp:!warp.expired(now),
+                                 displays:[display],hardware:device,pinned:warp.pinned)
+          check(warp.pinned && step.position == CGPoint(x:last.x+delta.dx,y:last.y+delta.dy),
+                "pinned diagonal, stop or intentional reversal lost a system delta")
+          last = step.position
+          tracked += 1
+        }
+        warp.trackLanding(last,from:last,reported:.zero,hardware:.zero)
+        check(!warp.pinned,"a genuine location must exit the pinned state immediately")
+      }
+    }
+  }
+  check(tracked == 768,"all four edges and multiple landing depths")
+  print("PASS 768 clipped diagonal, stop, and intentional reversal reports through coordinate recovery")
+
   for observed in [-1,0,1] {
     let old = CGPoint(x:-920,y:-300)
     var w = PointerWarp(from:old,to:middle,stamp:1)
@@ -458,6 +491,65 @@ do {
     receiver.release()
   }
   print("PASS inward hardware direction survives an opposite warp report and immediate deliberate reverse")
+
+  // WindowServer can pin the absolute coordinate at the landing for longer
+  // than the short warp-vector filter. Keep real accelerated motion through
+  // that window, then accept a coherent position without a second landing.
+  for landing in [1, 42] {
+    enterAtTop()
+    check(sampleMotion(600,403,0,Int64(70+landing)) && !state(source).b("remote"),
+          "pinned-coordinate return")
+    expectReturn(Double(landing))
+    let warps = sender.testWarpCount
+    var expected = landing
+    for i in 0..<28 {
+      if i == 15 { run(0.15) }
+      let e = CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,
+                      mouseCursorPosition:CGPoint(x:600,y:landing),mouseButton:.left)!
+      e.timestamp = DispatchTime.now().uptimeNanoseconds
+      let real = i == 0 ? 8 : 12
+      e.setIntegerValueField(.mouseEventDeltaY,value:i == 0 ? -403 : Int64(real))
+      e.setIntegerValueField(.eventUnacceleratedPointerMovementY,value:8)
+      expected += real
+      check(!sender.intercept(.mouseMoved,e), "inward pinned report left Mac")
+      check(e.location.y == CGFloat(expected),
+            "pinned absolute coordinate jumped back at step \(i), expected \(expected), got \(e.location.y)")
+    }
+    let fresh = CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,
+                        mouseCursorPosition:CGPoint(x:604,y:expected+14),mouseButton:.left)!
+    fresh.setIntegerValueField(.mouseEventDeltaX,value:4)
+    fresh.setIntegerValueField(.mouseEventDeltaY,value:14)
+    check(!sender.intercept(.mouseMoved,fresh) && fresh.location.y == CGFloat(expected+14),
+          "resume from the first coherent coordinate without doubling the motion")
+    check(sender.testWarpCount == warps, "no re-warp to chase a pinned coordinate")
+    check(!state(source).b("remote"), "pinned reports stayed on the source")
+    sender.release()
+    receiver.release()
+  }
+  print("PASS sustained pinned absolute coordinates do not jump at 120 ms or lose acceleration")
+
+  // If the first hardware sample arrives late, or when the absolute
+  // stream restarts from the landing, never follow its old offset.
+  for late in [false,true] {
+    enterAtTop()
+    check(sampleMotion(600,403,0,78) && !state(source).b("remote"), "slow first movement")
+    expectReturn(8)
+    if late { run(0.155) }
+    for i in 0..<44 {
+      if i == 18 && !late { run(0.16) }
+      let coordinate = i < 19 ? 8 : i < 24 ? 8 + (i-18)*11 : 8+(i+1)*11
+      let event = CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,
+                          mouseCursorPosition:CGPoint(x:600,y:coordinate),mouseButton:.left)!
+      event.setIntegerValueField(.mouseEventDeltaY,value:11)
+      event.setIntegerValueField(.eventUnacceleratedPointerMovementY,value:6)
+      check(!sender.intercept(.mouseMoved,event) && !state(source).b("remote")
+            && event.location.y == CGFloat(8+(i+1)*11),
+            "a restarting absolute stream lost movement at step \(i), late=\(late), y=\(event.location.y)")
+    }
+    sender.release()
+    receiver.release()
+  }
+  print("PASS late first move and a native restart from the old landing preserve continuous motion")
 
   // Same absolute report, different hardware intent. Never add a timer
   // or require a second push to deliberately reverse a fresh crossing.
@@ -1392,7 +1484,16 @@ localMouse.setIntegerValueField(.eventSourceUnixProcessID,value:0)
 for kind:CGEventType in [.leftMouseDown,.leftMouseUp,.mouseMoved,.rightMouseDown,.scrollWheel] {
   check(!isolatedIO.intercept(kind, localMouse), "receiver passes local mouse unchanged")
 }
+let localReturn = sender.testReturnSource!
+check(localReturn.sourceStateID == .combinedSessionState && localReturn.localEventsSuppressionInterval == 0
+      && localReturn.getLocalEventsFilterDuringSuppressionState(.eventSuppressionStateSuppressionInterval)
+        .contains([.permitLocalMouseEvents,.permitLocalKeyboardEvents,.permitSystemDefinedEvents]),
+      "the return warp must admit immediate local motion, independently of private input posting")
 let quartz = isolatedIO.testPostingSource!
+// .privateState requests a new state table. Quartz assigns it a unique ID.
+check(quartz.sourceStateID != .combinedSessionState && quartz.sourceStateID != .hidSystemState
+      && quartz.sourceStateID != sender.testPostingSource?.sourceStateID && localReturn !== quartz,
+      "a combined-session return must never change the receiver's private event source")
 check(quartz.localEventsSuppressionInterval == 0,"no local suppression interval")
 for state:CGEventSuppressionState in [.eventSuppressionStateRemoteMouseDrag,.eventSuppressionStateSuppressionInterval] {
   let filter = quartz.getLocalEventsFilterDuringSuppressionState(state)
@@ -1478,3 +1579,162 @@ check(userDisabled == 1 && testTap.tapMask == 0 && testTap.testShowCount == 1,
 sender.testEmergency()
 check(!state(source).b("active") && sender.tapMask == 0 && emergency == 1, "native emergency shortcut independent of event tap")
 print("PASS local click priority, self-event exclusion, release, cooldown and receiver emergency shortcut")
+
+// A second, isolated desk models Windows disappearing at shutdown. This
+// fixture has no Bluetooth manager, global hook, desktop or live key delivery.
+do {
+  var gate = LoginGate()
+  check(!gate.update(connected:false,online:false,eligible:true),"one missing BLE channel stays local")
+  check(!gate.update(connected:true,online:true,eligible:true),"desktop wins over BLE")
+  check(!gate.update(connected:true,online:false,eligible:true),"network loss is not a reboot")
+  check(!gate.update(connected:false,online:false,eligible:true),"physical reconnect required")
+  check(!gate.update(connected:true,online:false,eligible:false),"paused source cannot use BLE")
+  check(gate.update(connected:true,online:false,eligible:true),"fresh BLE before desktop")
+  var reports = LoginReports()
+  check(reports.key(225,down:true)?.data == Data([2,0,0,0,0,0,0,0]),"BLE shift")
+  check(reports.key(4,down:true)?.data == Data([2,0,4,0,0,0,0,0]),"BLE key report omits USB report prefix")
+  check(reports.key(4,down:true) == nil,"no queued OS repeats")
+  _ = reports.key(225,down:false)
+  check(reports.key(4,down:false) == LoginReports.released[0],"exact key release")
+  for k in 4...9 { check(reports.key(k,down:true) != nil,"BLE six-key rollover") }
+  check(reports.key(10,down:true) == nil,"no overflow or stuck key")
+  check(reports.button(1,down:true)?.data == Data([1,0,0,0]),"BLE button")
+  check(reports.move(-300,500).data == Data([1,129,127,0]),"BLE signed movement clamped")
+  check(reports.scroll(0.5) == nil && reports.scroll(-1.5)?.data == Data([1,0,0,255]),"BLE high-resolution scroll")
+  check(reports.button(1,down:false) == LoginReports.released[1],"BLE pointer release")
+  let root = folder.appendingPathComponent("login-desk")
+  let pair = Native.send(0,["op":"idle_fixture","dir":root.path])
+  guard let nodes = pair["handles"] as? [NSNumber], nodes.count == 3 else { fatalError("BLE test fixture") }
+  let a = nodes[0].uint64Value, w = nodes[1].uint64Value, tablet = nodes[2].uint64Value
+  defer { for item in [a,tablet] { _ = Native.send(item,["op":"close"]) } }
+  let win = state(w).s("id"), me = state(a).s("id"), other = state(tablet).s("id")
+  let panels: [J] = state(a).o("layout").a("screens").map { panel in
+    var v = panel
+    let n = panel.s("node")
+    v["x"] = n == me ? 225 : n == win ? (Int(panel.s("id")) ?? 0) * 1440 : 1665
+    v["y"] = n == win ? 0 : 960
+    return v
+  }
+  check(Native.send(a,["op":"layout","screens":panels,"source":me,"mouse":true,"keys":true]).b("ok"),"BLE test desk arranged")
+  until("fresh BLE desk ready") { state(a).b("source") && state(a).a("devices").allSatisfy { $0.b("ready") } }
+  func edge(_ id: String, _ x: Double = 600, _ y: Double = 2, _ dx: Double = 0, _ dy: Double = -5) -> Bool {
+    Native.send(a,["op":"windows_login_edge","id":id,"x":x,"y":y,"dx":dx,"dy":dy]).b("hit")
+  }
+  let desk = state(a)
+  let selected = desk.a("devices").first { $0.s("id") == win }!
+  check(Store.windowsHint(selected,in:desk) == "向上穿屏","ready LAN Windows shows the actual top edge")
+  // Use the actual paired desk here. A sleeping PC and a signed-in but
+  // locked PC have different availability, even with two Windows panels.
+  check(Native.send(w,["op":"windows_session","locked":true]).b("ok"),"lock the Windows fixture")
+  until("locked Windows remains connected without advertising an edge") {
+    let view = state(a)
+    guard let pc = view.a("devices").first(where: { $0.s("id") == win }) else { return false }
+    return pc.b("online") && pc.o("info").b("locked") && !pc.o("info").b("control")
+      && Store.windowsHint(pc,in:view) == "请在 Windows 上解锁" && !view.b("remote")
+  }
+  check(!edge(win),"a live but locked Windows peer cannot fall back to Bluetooth")
+  check(Native.send(w,["op":"windows_session","locked":false]).b("ok"),"unlock the Windows fixture")
+  check(Native.send(w,["op":"receiver_ready","enabled":true]).b("ok"),"ordinary desktop confirmed")
+  until("top edge returns without re-pairing or taking the local pointer") {
+    let view = state(a)
+    guard let pc = view.a("devices").first(where: { $0.s("id") == win }) else { return false }
+    return Store.windowsHint(pc,in:view) == "向上穿屏" && !view.b("remote")
+  }
+  var unready = selected
+  unready["ready"] = false
+  check(Store.windowsHint(unready,in:desk) == "同步设备中","online alone cannot promise an input edge")
+  unready["info"] = ["locked":true]
+  check(Store.windowsHint(unready,in:desk) == "请在 Windows 上解锁","an explicit lock is not desktop readiness")
+  unready["online"] = false
+  check(Store.windowsHint(unready,in:desk) == "等待屏间上线","never infer login from absent desktop")
+  var held = desk
+  held["cursor_locked"] = true
+  check(Store.windowsHint(selected,in:held) == nil,"no edge prompt during cursor lock")
+  let login = WindowsLogin()
+  var temporary = selected; temporary["temporary"] = true
+  login.begin(temporary,local:me)
+  check(!login.pairing,"temporary computer denied")
+  login.begin(selected,local:me)
+  check(login.pairing && !login.configured && !login.active,"no capture while pairing")
+  login.confirm()
+  check(!login.configured,"no blind confirmation")
+  login.testExpire()
+  login.update(desk,available:true)
+  check(login.timedOut && !login.observing && !login.configured && !login.pairing
+    && login.status.contains("未启用") && login.peer.isEmpty,"timeout leaves ordinary LAN alone")
+  login.begin(selected,local:me)
+  check(!login.timedOut && login.pairing,"only an explicit retry starts pairing")
+  login.disable()
+  let id = UUID()
+  var packets: [LoginReports.Packet] = []
+  login.fakeSend = { packets.append($0); return true }
+  login.testConnect(id,win,me,true)
+  login.update(desk,available:true)
+  check(!login.armed && !edge(win),"online Windows takes priority")
+  login.testConnect(id,win,me,false)
+  _ = Native.send(w,["op":"close"])
+  until("offline Windows before boot") {
+    state(a).a("devices").contains { $0.s("id")==win && !$0.b("online") }
+  }
+  let offline = state(a)
+  login.update(offline,available:true)
+  check(!login.enter(),"no keyboard or mouse subscription")
+  login.testConnect(id,win,me,true)
+  check(login.armed && edge(win) && edge(win,1380) && !edge(other) && !edge(win,600,70) &&
+        !edge(win,1438,600,40,0),"only the real shared Windows edge, both Windows screens")
+  _ = Native.send(a,["op":"cursor_lock","enabled":true])
+  check(!edge(win),"cursor lock blocks the BLE edge")
+  _ = Native.send(a,["op":"cursor_lock","enabled":false])
+  let input = InputBridge(a) {}
+  let cb = ClipboardBridge(a,pasteboard:isolated)
+  input.board = cb
+  input.connectLogin(login)
+  input.update(offline,needPaste:false)
+  func cross() -> Bool {
+    input.move(["warp":true,"x":600,"y":30])
+    let e = CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:CGPoint(x:600,y:0),mouseButton:.left)!
+    e.setIntegerValueField(.mouseEventDeltaY,value:-60)
+    return input.intercept(.mouseMoved,e)
+  }
+  check(cross() && login.active && input.testHideCount == 1 && cb.protected && !state(a).b("remote"),
+        "login edge hides one pointer, no network owner or clipboard")
+  let e = CGEvent(keyboardEventSource:nil,virtualKey:0,keyDown:true)!
+  e.flags = []
+  check(input.intercept(.keyDown,e) && packets.last?.data == Data([0,0,4,0,0,0,0,0]),"only selected BLE keyboard")
+  login.update(desk,available:true)
+  let n = packets.count
+  run(0.04)
+  check(!login.active && !login.armed && input.testShowCount == 1 && !cb.protected &&
+        packets.count == n && Array(packets.suffix(2)) == LoginReports.released,
+        "automatic handoff releases both reports and cancels stale motion")
+  login.update(offline,available:true)
+  check(!login.enter(),"a desktop outage must not silently rearm")
+  login.testConnect(id,win,me,false)
+  login.testConnect(id,win,me,true)
+  run(0.24)
+  check(cross() && login.active,"second cold boot")
+  login.testConnect(id,win,me,false)
+  check(!login.active && !cb.protected && input.testHideCount == input.testShowCount,"unplug always returns local input")
+  login.testConnect(id,win,me,true)
+  run(0.24)
+  check(cross() && login.active,"start before Escape")
+  let esc = CGEvent(keyboardEventSource:nil,virtualKey:53,keyDown:true)!
+  esc.flags = []
+  check(input.intercept(.keyDown,esc) && !login.active && !login.armed && !cb.protected,"Escape returns without pausing sharing")
+  login.interior()
+  check(login.armed,"interior motion rearms edge")
+  login.fakeSend = { _ in false }
+  check(!login.enter() && !login.active,"no capture when neutral report is blocked")
+  login.fakeSend = { packets.append($0); return true }
+  run(0.24)
+  check(cross() && login.active,"start before secure input")
+  input.testSecure = true
+  check(input.syncProtection() && !login.active && input.testShowCount == input.testHideCount,"secure input returns control")
+  input.testSecure = false; _ = input.syncProtection()
+  var revoked = offline
+  revoked["devices"] = offline.a("devices").filter { $0.s("id") != win }
+  login.update(revoked,available:true)
+  check(!login.configured && !login.active && !login.armed,"unpair revokes BLE destination")
+  input.stop()
+  print("PASS Windows login BLE reports, actual offline layout edge, held-key handoff, disconnect, Esc and revocation")
+}

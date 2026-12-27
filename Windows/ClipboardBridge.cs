@@ -61,7 +61,7 @@ sealed class ClipboardBridge {
     internal void Invalidate(bool onlyClipboard=false){serial++;incomingImage=null;if(!onlyClipboard){Volatile.Write(ref pending,null);}}
     internal void UpdateSession(JsonObject v){
         var p=v.O("prefs");
-        var active=v.B("active")&&p.B("clipboard")&&v.A("devices").Any(d=>d.B("ready"));
+        var active=v.B("active")&&!v.B("screen_off")&&p.B("clipboard")&&v.A("devices").Any(d=>d.B("ready"));
         string next=active?v.O("layout").S("epoch")+p.B("text")+p.B("image")+p.B("files")+p.B("manual_text"):"";
         if(session!=next){session=next;serial++;incomingImage=null;last.Clear();if(active)baseline=GetClipboardSequenceNumber();}
     }
@@ -110,6 +110,12 @@ sealed class ClipboardBridge {
             if(r.S("error").Length>0){if(manual)Notify?.Invoke(r.S("error"));}else last[to]=seq;
         }catch(Exception){if(manual)Notify?.Invoke("剪贴板正忙，请稍后重试");}
     }
+    // Only paths produced by the core's private image spool reach this queue.
+    internal static void DiscardImage(JsonObject e){
+        if(e.S("kind")=="clip_image"&&e.S("path") is {Length:>0} path){
+            try{File.Delete(path);}catch{}
+        }
+    }
     internal async void Receive(JsonObject e){
         uint seq=GetClipboardSequenceNumber();
         string? path=e.S("kind")=="clip_image"?e.S("path"):null;
@@ -147,7 +153,7 @@ sealed class ClipboardBridge {
             d.SetData("CanUploadToCloudClipboard",new MemoryStream(new byte[4]));
             Clipboard.SetDataObject(d,true);baseline=GetClipboardSequenceNumber();Volatile.Write(ref pending,null);
         }catch(Exception){Notify?.Invoke("未能更新剪贴板，本机内容已保留");}
-        finally{if(!string.IsNullOrEmpty(path)){try{File.Delete(path);}catch{}}}
+        finally{DiscardImage(e);}
     }
     internal bool PasteInExplorer(){
         var f=Volatile.Read(ref pending);

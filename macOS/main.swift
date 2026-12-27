@@ -295,6 +295,7 @@ final class Desktop: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDe
       menu.addItem(m)
     }
     add("屏间 · \(store.sharingStatus)", nil)
+    if store.windowsLogin.active { add("正在控制 Windows 登录画面 · Esc 收回", nil) }
     if store.needsInput { add(store.accessAction, #selector(repairAccess)) }
     if store.active { add("主设备  \(store.name(store.map.s("lead")))", nil) }
     let protected = IsSecureEventInputEnabled()
@@ -371,6 +372,10 @@ final class Desktop: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDe
     let pending = store.waitingFiles
     status?.button?.image = NSImage(systemSymbolName: pending > 0 ? "tray.and.arrow.down.fill" : icon, accessibilityDescription: "屏间")
     if pending > 0 { status?.button?.toolTip = "屏间 · \(pending) 个文件请求待接收" }
+    if store.windowsLogin.active {
+      status?.button?.image = NSImage(systemSymbolName:"keyboard.fill",accessibilityDescription:"Windows 登录键鼠")
+      status?.button?.toolTip = "Windows 登录键鼠 · 按 Esc 返回 Mac"
+    }
     if store.add && window == nil { show() }
   }
   @objc func show() {

@@ -25,6 +25,7 @@ fn desk(base: &Path, name: &str, displays: usize) -> Result<Engine> {
         discover: Some(false),
         receiver_ready: None,
         television: false,
+        login_host: false,
         file_inbox: name == "Windows" || name == "macOS",
         identity: Identity::new()?.encode(),
         name: name.into(),

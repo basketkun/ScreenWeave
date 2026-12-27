@@ -6,6 +6,7 @@ use std::{
 };
 struct Desk {
     engine: Engine,
+    config: Config,
     _tmp: tempfile::TempDir,
     id: String,
     addr: String,
@@ -35,6 +36,7 @@ impl Desk {
             receiver_ready: None,
             television,
             file_inbox,
+            login_host: false,
             discover: Some(false),
             addr: "127.0.0.1:0".into(),
             displays: (0..displays)
@@ -49,13 +51,24 @@ impl Desk {
                 })
                 .collect(),
         };
-        let engine = Engine::open(cfg).unwrap();
+        let engine = Engine::open(cfg.clone()).unwrap();
         let addr = engine.view()["addr"].as_str().unwrap().to_owned();
         Self {
             engine,
+            config: cfg,
             _tmp: tmp,
             id,
             addr,
+        }
+    }
+    fn restart(self) -> Self {
+        drop(self.engine);
+        let engine = Engine::open(self.config.clone()).unwrap();
+        let addr = engine.view()["addr"].as_str().unwrap().to_owned();
+        Self {
+            engine,
+            addr,
+            ..self
         }
     }
     fn cmd(&self, v: Value) {
@@ -1183,7 +1196,14 @@ fn check_sleeping_tablet_edge(platform: &str) {
     assert!(a.engine.command(dark("invalid")).is_err());
     assert!(w.engine.command(dark(hint)).is_err());
     assert!(!a.view()["screen_off"].as_bool().unwrap());
-    for trial in ["rejoin", "new_sleep", "cancel", "timeout"] {
+    for trial in [
+        "frozen_live",
+        "rejoin",
+        "nudge",
+        "new_sleep",
+        "cancel",
+        "timeout",
+    ] {
         a.cmd(dark(hint));
         w.wait("hint for this source", |v| {
             v["devices"][0]["info"]["wake_hint"] == hint
@@ -1194,6 +1214,16 @@ fn check_sleeping_tablet_edge(platform: &str) {
             let mut frozen = a.engine.state.lock();
             frozen.suspended = true;
             frozen.next_ping = Instant::now() + Duration::from_secs(30);
+        }
+        let prior_signals = w.view()["connection_stats"]["wake_signals"]
+            .as_u64()
+            .unwrap();
+        if trial == "frozen_live" {
+            // A suspended tablet can still look online until the lease
+            // expires. The one outward push must cover that gap.
+            assert_eq!(w.view()["devices"][0]["can_wake"], true);
+            assert!(!w.input(0, 639., 100., 8., 0., 0, false));
+            assert_eq!(w.view()["remote"], false);
         }
         w.wait("sleeping peer no longer reachable", |v| {
             v["devices"][0]["reconnecting"] == true
@@ -1209,20 +1239,30 @@ fn check_sleeping_tablet_edge(platform: &str) {
             .is_err());
         w.drain();
         a.drain();
-        assert!(!w.input(1, 639., 100., 0., 0., 1, true));
-        assert!(!w.input(0, 639., 100., 8., 0., 0, false));
-        assert!(!w.input(1, 639., 100., 0., 0., 1, false));
-        let signals = view["connection_stats"]["wake_signals"].as_u64().unwrap();
-        thread::sleep(Duration::from_millis(200));
-        assert_eq!(w.view()["connection_stats"]["wake_signals"], signals);
-        for _ in 0..6 {
+        let signals = prior_signals;
+        if trial != "frozen_live" {
+            assert!(!w.input(1, 639., 100., 0., 0., 1, true));
             assert!(!w.input(0, 639., 100., 8., 0., 0, false));
+            assert!(!w.input(1, 639., 100., 0., 0., 1, false));
+            thread::sleep(Duration::from_millis(200));
+            assert_eq!(w.view()["connection_stats"]["wake_signals"], signals);
+            for _ in 0..6 {
+                assert!(!w.input(0, 639., 100., 8., 0., 0, false));
+            }
         }
         w.wait("one reconnect request", |v| {
             v["connection_stats"]["wake_signals"] == signals + 1
         });
         assert_eq!(w.view()["connection_stats"]["wake_signals"], signals + 1);
         assert_eq!(w.view()["remote"], false);
+        if trial == "nudge" {
+            // Tangential reports at a clipped edge or a 1 px recoil while
+            // Android reconnects must not discard the already announced wake.
+            for (x, dx, dy) in [(639., 0., 3.), (639., -1., 2.), (638., 0., -4.)] {
+                assert!(!w.input(0, x, 100., dx, dy, 0, false));
+                assert_eq!(w.view()["remote"], false);
+            }
+        }
         if trial == "new_sleep" {
             a.cmd(dark("44ce389374aefec1"));
         }
@@ -1239,7 +1279,7 @@ fn check_sleeping_tablet_edge(platform: &str) {
         a.cmd(json!({"op":"network_changed"}));
         w.live(1);
         a.live(1);
-        if trial == "rejoin" {
+        if matches!(trial, "frozen_live" | "rejoin" | "nudge") {
             a.event("wake_display");
         }
         thread::sleep(Duration::from_millis(260));
@@ -1257,6 +1297,263 @@ fn check_sleeping_tablet_edge(platform: &str) {
     }
     assert!(w.input(0, 639., 100., 8., 0., 0, false));
     a.event("motion");
+}
+
+fn frozen_pair(platform: &str) -> (Desk, Desk) {
+    let source = Desk::new(platform, 1);
+    let tablet = Desk::new("Android", 1);
+    source.pair(&tablet);
+    source.play();
+    source.live(1);
+    tablet.live(1);
+    let marker = "1f2600fedcba9876";
+    tablet.cmd(json!({"op":"screen_off","enabled":true,"wake":true,"wake_hint":marker}));
+    source.wait("sleep registration", |s| {
+        s["devices"][0]["info"]["wake_hint"] == marker && s["devices"][0]["ready"] == true
+    });
+    {
+        let mut frozen = tablet.engine.state.lock();
+        frozen.suspended = true;
+        frozen.next_ping = Instant::now() + Duration::from_secs(60);
+    }
+    source.wait("sleeping slot reserved", |v| {
+        v["devices"][0]["reconnecting"] == true
+    });
+    tablet.drain();
+    (source, tablet)
+}
+
+#[test]
+fn sleeping_tablet_survives_desktop_restart_but_checked_edge_intent_does_not() {
+    for platform in ["macOS", "Windows"] {
+        let (source, tablet) = frozen_pair(platform);
+        let map = source.view()["layout"]["screens"].clone();
+        assert!(!source.input(0, 639., 200., 12., 0., 0, false));
+        source.wait("first edge", |v| v["connection_stats"]["wake_signals"] == 1);
+        let source = source.restart();
+        let after = source.view();
+        assert_eq!(
+            after["layout"]["screens"], map,
+            "a sleeping panel was dropped on restart"
+        );
+        assert_eq!(after["devices"][0]["ready"], false);
+        assert_eq!(after["can_capture"], true);
+        assert_eq!(after["remote"], false);
+        thread::sleep(Duration::from_millis(380));
+        assert_eq!(source.view()["connection_stats"]["wake_signals"], 0);
+        assert!(!source.input(0, 639., 200., 12., 0., 0, false));
+        source.wait("fresh gesture after restart", |v| {
+            v["connection_stats"]["wake_signals"] == 1
+        });
+        tablet.cmd(json!({"op":"suspend","enabled":false}));
+        tablet.cmd(json!({"op":"connect","addr":source.addr,"id":source.id}));
+        source.live(1);
+        tablet.live(1);
+        tablet.event("wake_display");
+        assert_eq!(source.view()["connection_stats"]["rejoined_wakes"], 1);
+        assert_eq!(source.view()["remote"], false);
+        tablet.cmd(json!({"op":"screen_off","enabled":false}));
+        source.wait("tablet awake", |v| {
+            v["devices"][0]["info"]["control"] == true
+        });
+        tablet.engine.state.lock().suspended = true;
+        let source = source.restart();
+        assert_eq!(
+            source.view()["layout"]["screens"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(source.view()["can_capture"], false);
+    }
+}
+
+#[test]
+fn sleeping_tablet_can_be_approached_again_after_other_displays_change() {
+    let (source, tablet) = frozen_pair("macOS");
+    assert!(!source.input(0, 639., 200., 12., 0., 0, false));
+    source.wait("first edge", |v| v["connection_stats"]["wake_signals"] == 1);
+    let mut displays = source.view()["displays"].clone();
+    displays[0]["h"] = json!(500);
+    source.cmd(json!({"op":"displays","displays":displays}));
+    assert_eq!(
+        source.view()["can_capture"],
+        true,
+        "an unrelated display update lost the sleeping edge"
+    );
+    assert!(!source.input(0, 639., 200., 12., 0., 0, false));
+    source.wait("fresh attempt on new layout", |v| {
+        v["connection_stats"]["wake_signals"] == 2
+    });
+    tablet
+        .cmd(json!({"op":"screen_off","enabled":true,"wake":true,"wake_hint":"9999999999999999"}));
+    tablet.cmd(json!({"op":"suspend","enabled":false}));
+    tablet.cmd(json!({"op":"network_changed"}));
+    source.live(1);
+    tablet.live(1);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(source.view()["connection_stats"]["rejoined_wakes"], 0);
+    while let Some(event) = tablet.engine.wait(0) {
+        assert!(!matches!(
+            event["kind"].as_str(),
+            Some("wake_display" | "input" | "motion" | "native_enter")
+        ));
+    }
+}
+
+#[test]
+fn sleeping_tablet_invalid_reservations_never_arm_input_or_a_wake() {
+    let (source, tablet) = frozen_pair("macOS");
+    let id = &tablet.id;
+    let original = source.engine.state.lock().saved.clone();
+    assert!(original.tablet_sleep.contains_key(id));
+    for problem in [
+        "expired",
+        "future",
+        "bad_marker",
+        "paused",
+        "role",
+        "removed",
+        "not_android",
+        "no_mouse",
+        "missing_screen",
+        "guest",
+    ] {
+        let mut saved = original.clone();
+        match problem {
+            "expired" => saved.tablet_sleep.get_mut(id).unwrap().expires_at = 1,
+            "future" => saved.tablet_sleep.get_mut(id).unwrap().expires_at = u64::MAX,
+            "bad_marker" => saved.tablet_sleep.get_mut(id).unwrap().marker = "malformed".into(),
+            "paused" => saved.layout.paused = true,
+            "role" => saved.layout.source = id.clone(),
+            "removed" => {
+                saved.trusted.remove(id);
+            }
+            "not_android" => saved.trusted.get_mut(id).unwrap().os = "Windows".into(),
+            "no_mouse" => saved.layout.mouse = false,
+            "missing_screen" => saved.layout.screens.retain(|s| s.node != *id),
+            "guest" => saved.layout.guests.push(id.clone()),
+            _ => unreachable!(),
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = source.config.clone();
+        config.dir = tmp.path().join("profile");
+        config.inbox = tmp.path().join("inbox");
+        fs::create_dir_all(&config.dir).unwrap();
+        saved.agent_local = false;
+        saved
+            .trusted
+            .values_mut()
+            .for_each(|d| d.addr = "127.0.0.1:0".parse().unwrap());
+        fs::write(
+            config.dir.join("desk-v1.json"),
+            serde_json::to_vec(&saved).unwrap(),
+        )
+        .unwrap();
+        let app = Engine::open(config).unwrap();
+        assert!(app.state.lock().saved.tablet_sleep.is_empty(), "{problem}");
+        assert_ne!(app.view()["can_capture"], true, "{problem}");
+        assert!(!app.input(0, 639., 200., 44., 0., 0, false));
+        assert_eq!(app.view()["connection_stats"]["wake_signals"], 0);
+        drop(app);
+    }
+    source.cmd(json!({"op":"pause","paused":true}));
+    source.play();
+    assert!(source.engine.state.lock().saved.tablet_sleep.is_empty());
+    assert_eq!(source.view()["can_capture"], false);
+    assert!(!source.input(0, 639., 200., 44., 0., 0, false));
+}
+
+#[test]
+fn sleeping_tablet_expires_without_a_restart_or_geometry_change() {
+    let (source, tablet) = frozen_pair("macOS");
+    assert_eq!(source.view()["can_capture"], true);
+    {
+        let mut state = source.engine.state.lock();
+        state
+            .saved
+            .tablet_sleep
+            .get_mut(&tablet.id)
+            .unwrap()
+            .expires_at = 1;
+        state.next_ping = Instant::now();
+        state.ticks();
+    }
+    assert_eq!(
+        source.view()["can_capture"],
+        false,
+        "an expired reservation was still armed"
+    );
+    assert!(!source.input(0, 639., 200., 12., 0., 0, false));
+    assert_eq!(source.view()["connection_stats"]["wake_signals"], 0);
+}
+
+#[test]
+fn sleeping_tablet_idle_dials_are_bounded_but_a_gesture_or_network_change_is_immediate() {
+    let (source, tablet) = frozen_pair("macOS");
+    let mut s = source.engine.state.lock();
+    // No real network request from these simulated scheduler passes.
+    s.dialing.clear();
+    let try_now = |s: &mut screenweave::state::State| {
+        s.next_dial = Instant::now();
+        s.ticks().iter().any(|(_, id)| *id == tablet.id)
+    };
+    // A brief connection followed by freezing must not reset the idle delay.
+    for _ in 0..10 {
+        assert!(!try_now(&mut s), "repeated idle dial to frozen peer");
+    }
+    assert!(!s.motion(639., 200., 10., 0.));
+    assert!(s.ticks().iter().any(|(_, id)| *id == tablet.id));
+    assert!(!try_now(&mut s));
+    // Leave the background scheduler parked until we inspect the command.
+    s.suspended = true;
+    drop(s);
+    source.cmd(json!({"op":"network_changed"}));
+    let mut s = source.engine.state.lock();
+    s.suspended = false;
+    assert!(try_now(&mut s));
+    assert!(!try_now(&mut s));
+}
+
+#[test]
+fn a_single_tablet_edge_survives_lease_expiry_before_cleanup_and_a_late_ack() {
+    for stale in [true, false] {
+        let source = Desk::new("macOS", 1);
+        let tablet = Desk::new("Android", 1);
+        source.pair(&tablet);
+        source.play();
+        source.live(1);
+        tablet.live(1);
+        tablet.cmd(
+            json!({"op":"screen_off","enabled":true,"wake":true,"wake_hint":"f123456789abcdef"}),
+        );
+        source.wait("dark tablet", |v| v["devices"][0]["can_wake"] == true);
+        tablet.drain();
+        {
+            // Hardware can report a single outward motion between two
+            // scheduler ticks. No input or wake is permitted yet.
+            let mut state = source.engine.state.lock();
+            let saved = state.saved.layout.epoch.clone();
+            assert!(state.saved.tablet_sleep.contains_key(&tablet.id));
+            let link = state.links.get_mut(&tablet.id).unwrap();
+            if stale {
+                link.alive = Instant::now() - Duration::from_secs(3);
+            } else {
+                link.ack.clear();
+            }
+            assert!(!state.can_wake(&tablet.id));
+            assert!(!state.motion(639., 200., 13., 0.));
+            assert!(!state.router.remote(&state));
+            assert!(state.last_wake.is_none());
+            let link = state.links.get_mut(&tablet.id).unwrap();
+            link.alive = Instant::now();
+            link.ack = saved;
+        }
+        source.wait("revalidated edge", |v| {
+            v["connection_stats"]["rejoined_wakes"] == 1
+        });
+        tablet.event("wake_display");
+        assert_eq!(source.view()["remote"], false);
+        assert_eq!(source.view()["connection_stats"]["wake_signals"], 0);
+    }
 }
 
 #[test]
@@ -3694,4 +3991,1451 @@ fn switch_latency_reconciles_once_and_never_replays_to_another_screen() {
     while let Some(event) = w.engine.wait(0) {
         assert!(!matches!(event["kind"].as_str(), Some("motion" | "input")));
     }
+}
+
+#[test]
+fn desktop_discovery_only_expedites_the_paired_desktop_and_never_grants_focus() {
+    use screenweave::model::{Candidate, Device};
+    let mac = Desk::new("macOS", 1);
+    let mut s = mac.engine.state.lock();
+    let idle = Instant::now() + Duration::from_secs(30);
+    s.next_dial = idle;
+    let address = "192.168.8.72:48371".parse().unwrap();
+    let record = |id: &str| Candidate {
+        id: id.into(),
+        name: "from mDNS".into(),
+        os: "Windows".into(),
+        addr: address,
+    };
+    for (id, os) in [
+        ("win", "Windows"),
+        ("unrelated", "Windows"),
+        ("phone", "Android"),
+        ("revoked", "Windows"),
+        ("gone", "Windows"),
+        ("asleep", "Windows"),
+        ("concurrent", "Windows"),
+        ("invalid", "Windows"),
+    ] {
+        s.saved.trusted.insert(
+            id.into(),
+            Device {
+                os: os.into(),
+                name: "from pairing".into(),
+                addr: "192.168.8.71:48371".parse().unwrap(),
+            },
+        );
+    }
+    // Unauthenticated announcements do not override the saved platform,
+    // enroll new machines or outlive revocation, withdrawal or suspension.
+    for id in ["unknown", "phone", "revoked", "gone"] {
+        s.discovered(record(id));
+    }
+    s.saved.trusted.remove("revoked");
+    s.nearby.remove("gone");
+    s.discovered(Candidate {
+        addr: "203.0.113.10:48371".parse().unwrap(),
+        ..record("invalid")
+    });
+    assert!(s.ticks().is_empty());
+    s.discovered(record("asleep"));
+    s.suspended = true;
+    assert!(s.ticks().is_empty());
+    s.suspended = false;
+    assert!(s.ticks().is_empty());
+    s.dialing.insert(address);
+    s.discovered(record("concurrent"));
+    assert!(s.ticks().is_empty());
+    s.dialing.remove(&address);
+
+    s.discovered(record("win"));
+    s.discovered(record("win"));
+    assert_eq!(s.ticks(), vec![(address, "win".to_owned())]);
+    for _ in 0..100 {
+        s.discovered(record("win"));
+        assert!(s.ticks().is_empty());
+    }
+    assert_eq!(s.next_dial, idle, "no retries of unrelated offline devices");
+    assert!(!s.can_input("win"));
+    assert!(!s.live("win"));
+    assert!(!s.saved.trusted.contains_key("unknown"));
+    assert_eq!(s.saved.trusted["win"].name, "from pairing");
+    assert_eq!(s.saved.trusted["win"].addr.ip().to_string(), "192.168.8.71");
+}
+
+#[test]
+fn windows_session_legacy_app_hint_is_ignored_without_breaking_the_pair() {
+    use screenweave::model::Info;
+    let win = Desk::new("Windows", 1);
+    win.cmd(json!({"op":"windows_session","locked":true}));
+    let info = win.engine.state.lock().info();
+    let mut legacy = serde_json::to_value(&info).unwrap();
+    assert!(legacy.get("desktop_kvm").is_none());
+    for name in ["input-leap", "deskflow", "unknown"] {
+        legacy["desktop_kvm"] = json!(name);
+        let read: Info = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(read, info);
+        assert!(read.locked && read.screen_off && !read.control);
+    }
+    assert!(win
+        .engine
+        .command(json!({"op":"desktop_kvm","provider":"deskflow"}))
+        .is_err());
+    assert!(!win.view()["login_input"].as_bool().unwrap());
+}
+
+#[test]
+fn windows_session_boot_announcement_replaces_one_stale_address_without_giving_focus() {
+    use screenweave::model::{Candidate, Device};
+    let mac = Desk::new("macOS", 1);
+    let mut s = mac.engine.state.lock();
+    let idle = Instant::now() + Duration::from_secs(30);
+    s.next_dial = idle;
+    let old = "192.168.8.71:48371".parse().unwrap();
+    let new = "192.168.8.72:48371".parse().unwrap();
+    let record = |addr| Candidate {
+        id: "win".into(),
+        name: "observed".into(),
+        os: "Windows".into(),
+        addr,
+    };
+    s.saved.trusted.insert(
+        "win".into(),
+        Device {
+            os: "Windows".into(),
+            name: "trusted".into(),
+            addr: old,
+        },
+    );
+    s.discovered(record(old));
+    assert_eq!(s.ticks(), vec![(old, "win".to_owned())]);
+    s.discovered(record(old));
+    assert!(
+        s.ticks().is_empty(),
+        "the same stale announcement is coalesced"
+    );
+    s.discovered(record("203.0.113.10:48371".parse().unwrap()));
+    assert!(s.ticks().is_empty(), "never expedite a non-LAN address");
+    s.discovered(record(new));
+    assert_eq!(
+        s.ticks(),
+        vec![(new, "win".to_owned())],
+        "fresh desktop address should not wait for the idle timer"
+    );
+    for n in 0..100 {
+        s.discovered(record(if n % 2 == 0 { old } else { new }));
+        assert!(
+            s.ticks().is_empty(),
+            "a repeating announcement cannot start a retry loop"
+        );
+    }
+    assert_eq!(s.next_dial, idle);
+    assert_eq!(s.saved.trusted["win"].addr, old);
+    assert_eq!(s.saved.trusted["win"].name, "trusted");
+    assert!(!s.can_input("win") && !s.live("win"));
+}
+
+#[test]
+fn windows_return_after_login_requires_a_fresh_edge_on_the_confirmed_layout() {
+    use screenweave::model::Candidate;
+    let m = Desk::new("macOS", 1);
+    let mut w = Desk::new("Windows", 2);
+    m.pair(&w);
+    m.play();
+    m.live(1);
+    w.live(1);
+    let mut map = m.view()["layout"]["screens"].clone();
+    for panel in map.as_array_mut().unwrap() {
+        let windows = panel["node"] == w.id;
+        panel["x"] = json!(if windows && panel["id"] == "1" {
+            640
+        } else {
+            0
+        });
+        panel["y"] = json!(if windows { -480 } else { 0 });
+    }
+    m.cmd(json!({"op":"layout","screens":map,"source":m.id,"mouse":true,"keys":true}));
+    w.wait("positioned above Mac", |v| v["layout"]["screens"] == map);
+    m.live(1);
+    w.live(1);
+    {
+        // Simulate a stale reverse path. Only the Mac can establish this
+        // new QUIC session. Both retain their real paired identities.
+        let mut s = w.engine.state.lock();
+        s.saved.trusted.get_mut(&m.id).unwrap().addr.set_port(0);
+        s.persist();
+        s.flush().unwrap();
+    }
+    w.engine.close();
+    m.wait("Windows desktop exited", |v| {
+        v["devices"][0]["online"] == false
+    });
+    {
+        let mut s = m.engine.state.lock();
+        s.next_dial = Instant::now() + Duration::from_secs(30);
+        // The restart lasted longer than the short disconnect reservation.
+        s.recovering.remove(&w.id);
+        s.rebuild(false);
+    }
+    assert!(!m.input(0, 310., 0., 0., -8., 0, false));
+    assert!(!m.input(3, 0., 0., 0., 0., 4, true));
+    assert!(!m.input(3, 0., 0., 0., 0., 4, false));
+    assert_eq!(m.view()["remote"], false);
+    w.config.receiver_ready = Some(false);
+    let w = w.restart();
+    let start = Instant::now();
+    m.engine.state.lock().discovered(Candidate {
+        id: w.id.clone(),
+        name: "new record".into(),
+        os: "Windows".into(),
+        addr: w.addr.parse().unwrap(),
+    });
+    m.live(1);
+    w.live(1);
+    println!(
+        "desktop discovery to authenticated layout: {} ms",
+        start.elapsed().as_millis()
+    );
+    assert_eq!(m.view()["layout"]["screens"], map);
+    assert!(!m.engine.state.lock().can_input(&w.id));
+    assert!(m.view()["devices"][0]["desktop_edge"].is_null());
+    assert_eq!(m.view()["can_capture"], false);
+    assert!(!m.input(0, 310., 0., 0., -8., 0, false));
+    assert_eq!(m.view()["remote"], false);
+    w.cmd(json!({"op":"receiver_ready","enabled":true,"native_ack":true}));
+    m.wait("Windows input available", |_| {
+        m.engine.state.lock().can_input(&w.id)
+    });
+    assert_eq!(m.view()["can_capture"], true);
+    assert_eq!(m.view()["remote"], false, "no delayed pointer grab");
+    assert_eq!(m.view()["devices"][0]["desktop_edge"], "up");
+    m.cmd(json!({"op":"cursor_lock","enabled":true}));
+    assert!(m.view()["devices"][0]["desktop_edge"].is_null());
+    m.cmd(json!({"op":"cursor_lock","enabled":false}));
+    while let Some(v) = w.engine.wait(0) {
+        assert!(
+            !matches!(
+                v["kind"].as_str(),
+                Some("native_enter" | "input" | "motion")
+            ),
+            "offline input replayed"
+        );
+    }
+    assert!(m.input(0, 310., 0., 0., -8., 0, false));
+    let enter = w.event("native_enter");
+    assert_eq!(enter["paired_pointer"], true);
+    assert_eq!(enter["login"], false);
+    assert!((0.0..640.0).contains(&enter["x"].as_f64().unwrap()));
+    assert!((450.0..480.0).contains(&enter["y"].as_f64().unwrap()));
+    let confirmed = w
+        .engine
+        .command(json!({"op":"native_confirm","token":enter["token"]}))
+        .unwrap();
+    assert_eq!(confirmed["ok"], true);
+    m.wait("first real edge acknowledged", |_| {
+        m.engine.state.lock().router.pending.is_none()
+    });
+    assert_eq!(m.view()["focus"], w.id);
+    assert!(m.input(5, 0., 0., 0., 60., 0, false));
+    assert_eq!(m.view()["focus"], m.id);
+}
+
+#[test]
+fn windows_session_lock_returns_capture_and_preserves_the_other_edge() {
+    let m = Desk::new("macOS", 1);
+    let w = Desk::new("Windows", 2);
+    let a = Desk::new("Android", 1);
+    m.pair(&w);
+    m.pair(&a);
+    w.pair(&a);
+    m.play();
+    for desk in [&m, &w, &a] {
+        desk.live(2);
+    }
+    let mut panels = m.view()["layout"]["screens"].clone();
+    for row in panels.as_array_mut().unwrap() {
+        let win = row["node"] == w.id;
+        row["x"] = json!(if row["node"] == a.id || win && row["id"] == "1" {
+            640
+        } else {
+            0
+        });
+        row["y"] = json!(if win { -480 } else { 0 });
+    }
+    m.cmd(json!({"op":"layout","screens":panels,"source":m.id,"mouse":true,"keys":true}));
+    let epoch = m.view()["layout"]["epoch"].clone();
+    for desk in [&m, &w, &a] {
+        desk.wait("same desk", |v| v["layout"]["epoch"] == epoch);
+        desk.live(2);
+        desk.drain();
+    }
+    w.cmd(json!({"op":"receiver_ready","enabled":true,"native_ack":true}));
+    let connection = m.engine.state.lock().links[&w.id].conn.stable_id();
+    let top = || m.input(0, 300., 0., 0., -16., 0, false);
+    let peer = |v: &Value| {
+        v["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["id"] == w.id)
+            .unwrap()
+            .clone()
+    };
+    assert!(top());
+    let ticket = w.event("native_enter")["token"].clone();
+    assert!(m.input(1, 0., 0., 0., 0., 1, true));
+    assert!(m.input(3, 0., 0., 0., 0., 225, true));
+    w.event("input");
+    w.cmd(json!({"op":"windows_session","locked":true}));
+    w.cmd(json!({"op":"windows_session","locked":true}));
+    m.wait("Mac regains local pointer", |v| {
+        !v["remote"].as_bool().unwrap() && peer(v)["info"]["locked"] == true
+    });
+    m.event("release");
+    let current = m.view();
+    let win = peer(&current);
+    assert_eq!(current["layout"]["epoch"], epoch);
+    assert_eq!(current["focus"], m.id);
+    assert_eq!(win["online"], true);
+    assert_eq!(win["detail"], "已锁屏 · 等待本机解锁");
+    assert_eq!(win["agent_ready"], false);
+    assert_eq!(win["can_wake"], false);
+    assert_eq!(win["file_send"], "");
+    assert!(win["desktop_edge"].is_null());
+    for key in [
+        "control",
+        "clipboard",
+        "text",
+        "image",
+        "files",
+        "drop",
+        "wake_display",
+    ] {
+        assert_eq!(win["info"][key], false, "{key}");
+    }
+    assert!(win["info"]["login_session"].is_null());
+    assert!(!w.engine.state.lock().login_receiver());
+    assert_eq!(w.view()["login_input"], false);
+    assert_eq!(w.view()["session_locked"], true);
+    assert_eq!(w.view()["suspended"], false);
+    assert_eq!(w.view()["can_receive"], false);
+    assert_eq!(w.view()["input_busy"], false);
+    assert!(w
+        .engine
+        .command(json!({"op":"pairing","enabled":true}))
+        .is_err());
+    assert!(m
+        .engine
+        .command(json!({"op":"windows_session","locked":true}))
+        .is_err());
+    assert_eq!(
+        w.engine
+            .command(json!({"op":"native_confirm","token":ticket}))
+            .unwrap()["ok"],
+        false
+    );
+    // An old readiness callback and a generic display change are not an unlock.
+    w.cmd(json!({"op":"receiver_ready","enabled":true}));
+    assert!(w
+        .engine
+        .command(json!({"op":"screen_off","enabled":false}))
+        .is_err());
+    assert_eq!(w.view()["session_locked"], true);
+    assert_eq!(w.view()["receiver_ready"], false);
+    m.input(1, 0., 0., 0., 0., 1, false);
+    m.input(3, 0., 0., 0., 0., 225, false);
+    for _ in 0..8 {
+        assert!(!top());
+    }
+    assert!(!m.input(3, 0., 0., 0., 0., 4, true));
+    assert!(!m.input(3, 0., 0., 0., 0., 4, false));
+    assert!(m.input(0, 639., 220., 20., 0., 0, false));
+    a.event("motion");
+    assert_eq!(m.view()["focus"], a.id);
+    w.cmd(json!({"op":"windows_session","locked":false}));
+    w.cmd(json!({"op":"receiver_ready","enabled":true}));
+    m.wait("Windows desktop available", |v| {
+        peer(v)["desktop_edge"] == "up"
+    });
+    assert_eq!(
+        m.view()["focus"],
+        a.id,
+        "unlock must not steal the Android pointer"
+    );
+    assert_eq!(
+        m.engine.state.lock().links[&w.id].conn.stable_id(),
+        connection
+    );
+    assert_eq!(m.view()["layout"]["epoch"], epoch);
+    while let Some(e) = w.engine.wait(0) {
+        assert!(
+            !matches!(
+                e["kind"].as_str(),
+                Some("motion" | "input" | "native_enter" | "capture")
+            ),
+            "stale input during session change"
+        );
+    }
+    assert!(m.input(5, 0., 0., -70., 0., 0, false));
+    assert_eq!(m.view()["focus"], m.id);
+    assert!(top());
+    let fresh = w.event("native_enter");
+    assert_ne!(fresh["token"], ticket);
+    assert_eq!(fresh["login"], false);
+    assert_eq!(
+        w.engine
+            .command(json!({"op":"native_confirm","token":fresh["token"]}))
+            .unwrap()["ok"],
+        true
+    );
+    m.wait("normal desktop confirmed", |_| {
+        m.engine.state.lock().router.pending.is_none()
+    });
+    assert!(m.input(3, 0., 0., 0., 0., 4, true));
+    let key = w.event("input");
+    assert_eq!(key["code"], 4);
+    assert_eq!(key["down"], true);
+    assert!(m.input(3, 0., 0., 0., 0., 4, false));
+    assert_eq!(w.event("input")["down"], false);
+}
+
+#[test]
+fn windows_session_power_resume_does_not_unlock_or_reenable_the_receiver() {
+    let m = Desk::new("macOS", 1);
+    let w = Desk::new("Windows", 1);
+    m.pair(&w);
+    m.play();
+    m.live(1);
+    w.live(1);
+    for first_lock in [true, false] {
+        let lock = json!({"op":"windows_session","locked":true});
+        if first_lock {
+            w.cmd(lock.clone());
+        }
+        w.cmd(json!({"op":"suspend","enabled":true}));
+        if !first_lock {
+            w.cmd(lock);
+        }
+        m.wait("real power suspension", |v| {
+            v["devices"][0]["online"] == false
+        });
+        w.cmd(json!({"op":"suspend","enabled":false}));
+        m.wait("locked desktop rejoined", |v| {
+            v["devices"][0]["online"] == true && v["devices"][0]["info"]["locked"] == true
+        });
+        assert_eq!(w.view()["session_locked"], true);
+        assert_eq!(m.view()["can_capture"], false);
+        assert!(!m.input(0, 639., 180., 10., 0., 0, false));
+        w.cmd(json!({"op":"windows_session","locked":false}));
+        assert!(
+            !w.view()["receiver_ready"].as_bool().unwrap(),
+            "wait for desktop confirmation"
+        );
+        w.cmd(json!({"op":"receiver_ready","enabled":true}));
+        m.wait("verified normal desktop", |_| {
+            m.engine.state.lock().can_input(&w.id)
+        });
+    }
+}
+
+fn login_peer<'a>(v: &'a Value, id: &str) -> &'a Value {
+    v["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == id)
+        .expect("paired peer in view")
+}
+
+#[test]
+fn windows_login_flags_alone_never_open_a_locked_screen() {
+    let m = Desk::new("macOS", 1);
+    let w = Desk::new("Windows", 1);
+    // Only a Windows core can own the login-screen policy.
+    assert!(m
+        .engine
+        .command(json!({"op":"windows_login","enabled":true}))
+        .is_err());
+    assert!(m
+        .engine
+        .command(json!({"op":"windows_login_ready","enabled":true}))
+        .is_err());
+    assert!(w.engine.command(json!({"op":"windows_login"})).is_err());
+    assert!(w
+        .engine
+        .command(json!({"op":"windows_login_ready","enabled":"yes"}))
+        .is_err());
+    m.pair(&w);
+    m.play();
+    m.live(1);
+    w.live(1);
+    w.cmd(json!({"op":"receiver_ready","enabled":true,"native_ack":true}));
+    m.wait("normal input ready", |_| {
+        m.engine.state.lock().can_input(&w.id)
+    });
+
+    // 1. A lock without any login op keeps the legacy lock semantics.
+    w.cmd(json!({"op":"windows_session","locked":true}));
+    let v = w.view();
+    assert_eq!(v["session_locked"], true);
+    assert_eq!(v["login_input"], false);
+    assert_eq!(v["status"], "已锁屏 · 等待本机解锁");
+    assert_eq!(v["receiver_ready"], false);
+    w.drain();
+    m.wait("legacy lock visible", |v| {
+        login_peer(v, &w.id)["info"]["locked"] == true
+    });
+    let mv = m.view();
+    let p = login_peer(&mv, &w.id);
+    assert_eq!(p["detail"], "已锁屏 · 等待本机解锁");
+    assert!(p["desktop_edge"].is_null());
+    assert!(p["info"]["login_session"].is_null());
+    assert!(p["info"]["login_input"].is_null());
+    assert_eq!(p["info"]["control"], false);
+    assert!(!m.engine.state.lock().can_input(&w.id));
+    assert!(!m.input(0, 639., 220., 12., 0., 0, false));
+    assert!(!m.input(3, 0., 0., 0., 0., 4, true));
+    thread::sleep(Duration::from_millis(60));
+    while let Some(e) = w.engine.wait(0) {
+        assert!(
+            !matches!(
+                e["kind"].as_str(),
+                Some("native_enter" | "input" | "motion")
+            ),
+            "legacy locked input leaked: {e}"
+        );
+    }
+    w.cmd(json!({"op":"windows_session","locked":false}));
+    w.cmd(json!({"op":"receiver_ready","enabled":true}));
+    m.wait("normal desktop again", |_| {
+        m.engine.state.lock().can_input(&w.id)
+    });
+
+    // 2. windows_login alone is only a policy flag: locking stays legacy.
+    w.cmd(json!({"op":"windows_login","enabled":true}));
+    {
+        let s = w.engine.state.lock();
+        assert!(s.login_enabled && !s.login_ready && s.receiver_ready);
+        assert!(s.login_session.is_empty());
+        assert!(!s.windows_login_receiver());
+        assert!(!s.windows_login_armed());
+    }
+    w.cmd(json!({"op":"windows_session","locked":true}));
+    let v = w.view();
+    assert_eq!(v["session_locked"], true);
+    assert_eq!(v["login_input"], false);
+    assert_eq!(v["status"], "已锁屏 · 等待本机解锁");
+    m.wait("partial flag lock stays legacy", |v| {
+        login_peer(v, &w.id)["info"]["locked"] == true
+    });
+    assert!(login_peer(&m.view(), &w.id)["info"]["login_session"].is_null());
+    assert!(!m.engine.state.lock().can_input(&w.id));
+    assert!(!m.input(0, 639., 220., 12., 0., 0, false));
+    assert!(!m.input(3, 0., 0., 0., 0., 4, true));
+    w.cmd(json!({"op":"windows_session","locked":false}));
+    w.cmd(json!({"op":"receiver_ready","enabled":true}));
+    m.wait("legacy restored", |_| {
+        m.engine.state.lock().can_input(&w.id)
+    });
+
+    // 3. Ready alone, without the login policy, also never opens.
+    w.cmd(json!({"op":"windows_login","enabled":false}));
+    w.cmd(json!({"op":"windows_login_ready","enabled":true}));
+    {
+        let s = w.engine.state.lock();
+        assert!(!s.login_enabled && s.login_ready && s.receiver_ready);
+        assert!(s.login_session.is_empty());
+        assert!(!s.windows_login_receiver());
+    }
+    w.cmd(json!({"op":"windows_session","locked":true}));
+    assert_eq!(w.view()["login_input"], false);
+    assert_eq!(w.view()["status"], "已锁屏 · 等待本机解锁");
+    m.wait("ready-only lock stays legacy", |v| {
+        login_peer(v, &w.id)["info"]["locked"] == true
+    });
+    assert!(login_peer(&m.view(), &w.id)["info"]["login_session"].is_null());
+    assert!(!m.engine.state.lock().can_input(&w.id));
+    assert!(!m.input(0, 639., 220., 12., 0., 0, false));
+    thread::sleep(Duration::from_millis(60));
+    while let Some(e) = w.engine.wait(0) {
+        assert!(
+            !matches!(
+                e["kind"].as_str(),
+                Some("native_enter" | "input" | "motion")
+            ),
+            "legacy locked input leaked: {e}"
+        );
+    }
+}
+
+#[test]
+fn windows_login_receiver_routes_only_the_layout_origin_and_revokes_on_unlock() {
+    let m = Desk::new("macOS", 1);
+    let w = Desk::new("Windows", 1);
+    let m2 = Desk::new("macOS", 1);
+    let g = Desk::new("macOS", 1);
+    m.pair(&w);
+    m.pair(&m2);
+    w.pair(&m2);
+    m.play();
+    for desk in [&m, &w, &m2] {
+        desk.wait("paired peers ready", |v| {
+            v["active"] == true
+                && v["devices"].as_array().unwrap().len() == 2
+                && v["devices"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|d| d["ready"] == true)
+        });
+    }
+    // Mac, Windows, second Mac in one row. Only the first Mac is the source.
+    let mut map = m.view()["layout"]["screens"].clone();
+    assert_eq!(map.as_array().unwrap().len(), 3);
+    for row in map.as_array_mut().unwrap() {
+        let x = if row["node"] == m.id {
+            0
+        } else if row["node"] == w.id {
+            640
+        } else {
+            1280
+        };
+        row["x"] = json!(x);
+        row["y"] = json!(0);
+    }
+    m.cmd(json!({"op":"layout","screens":map.clone(),"source":m.id,"mouse":true,"keys":true}));
+    let epoch = m.view()["layout"]["epoch"].clone();
+    for desk in [&m, &w, &m2] {
+        desk.wait("same desk acked", |v| {
+            v["layout"]["epoch"] == epoch
+                && v["active"] == true
+                && v["devices"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|d| d["ready"] == true)
+        });
+    }
+    w.cmd(json!({"op":"receiver_ready","enabled":true,"native_ack":true}));
+    m.wait("normal Windows input ready", |_| {
+        m.engine.state.lock().can_input(&w.id)
+    });
+    // A temporary guest is online before the lock and must not survive it.
+    temporary_pin(&w, &g, false);
+    w.wait("guest online before lock", |v| {
+        v["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["id"] == g.id && d["temporary"] == true && d["online"] == true)
+    });
+    let conn = m.engine.state.lock().links[&w.id].conn.stable_id();
+    for desk in [&m, &w, &m2, &g] {
+        desk.drain();
+    }
+    // Login flags are set before the lock, like a desktop that has already
+    // connected its elevated helper. While unlocked they only store policy.
+    w.cmd(json!({"op":"windows_login","enabled":true}));
+    w.cmd(json!({"op":"windows_login_ready","enabled":true}));
+    {
+        let s = w.engine.state.lock();
+        assert!(s.login_enabled && s.login_ready && s.receiver_ready);
+        assert!(s.login_session.is_empty());
+        assert!(!s.windows_login_receiver());
+    }
+    assert_eq!(w.view()["login_input"], false);
+    assert!(login_peer(&m.view(), &w.id)["info"]["login_input"].is_null());
+    assert_eq!(m.engine.state.lock().links[&w.id].conn.stable_id(), conn);
+
+    // Lock: the guest is disconnected, LAN peers stay, login receiver opens.
+    w.cmd(json!({"op":"windows_session","locked":true}));
+    let generation = w.view()["login_generation"].as_u64().unwrap();
+    let wv = w.view();
+    assert_eq!(wv["session_locked"], true);
+    assert_eq!(wv["login_input"], true);
+    assert_eq!(wv["status"], "登录界面 · 允许 Mac 键鼠");
+    assert_eq!(wv["can_receive"], false);
+    assert_eq!(wv["remote"], false);
+    {
+        let s = w.engine.state.lock();
+        assert!(s.windows_login_armed() && s.windows_login_receiver());
+        assert!(!s.login_receiver());
+        assert!(s.receiver_ready && s.login_session.len() == 32);
+        assert!(s.authorized(&m.id, &s.saved.layout.epoch.clone()));
+        // The second Mac is a fully authorized layout member, but it is not
+        // the origin, so only the origin check keeps it out of the login mode.
+        assert_eq!(s.saved.layout.origin(), m.id);
+        assert!(s.authorized(&m2.id, &s.saved.layout.epoch.clone()));
+        assert!(s.info().login_input);
+        assert!(!s.info().control);
+        assert!(!s.links.contains_key(&g.id));
+        assert!(s.links.contains_key(&m.id) && s.links.contains_key(&m2.id));
+    }
+    g.wait("guest disconnected by lock", |v| {
+        v["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d["online"] == false)
+    });
+    assert!(!g.input(0, 639., 220., 12., 0., 0, false));
+    assert!(!g.input(3, 0., 0., 0., 0., 4, true));
+    m.wait("login receiver advertised", |v| {
+        let p = login_peer(v, &w.id);
+        p["online"] == true
+            && p["info"]["login_input"] == true
+            && p["info"]["login_session"].is_string()
+            && p["info"]["locked"] == true
+            && p["info"]["screen_off"] == true
+            && p["detail"] == "登录界面 · 可穿屏"
+            && p["desktop_edge"] == "right"
+    });
+    let mv = m.view();
+    let wp = login_peer(&mv, &w.id);
+    let session = wp["info"]["login_session"].as_str().unwrap().to_owned();
+    assert_eq!(session.len(), 32);
+    assert!(session.bytes().all(|b| b.is_ascii_hexdigit()));
+    for key in [
+        "control",
+        "clipboard",
+        "text",
+        "image",
+        "files",
+        "drop",
+        "wake_display",
+    ] {
+        assert_eq!(wp["info"][key], false, "{key}");
+    }
+    assert_eq!(mv["login_input"], false);
+    assert_eq!(mv["can_capture"], true);
+    assert!(m.engine.state.lock().can_input(&w.id));
+    // The second, non-source Mac sees the login screen but cannot cross into it.
+    m2.wait("second Mac sees login only", |v| {
+        let p = login_peer(v, &w.id);
+        p["info"]["login_input"] == true
+            && p["detail"] == "登录界面 · 需要共享键盘和鼠标"
+            && p["desktop_edge"].is_null()
+    });
+    assert!(!m2.engine.state.lock().can_input(&w.id));
+    assert_eq!(m2.view()["can_capture"], false);
+    assert!(!m2.input(0, 0., 220., -12., 0., 0, false));
+    assert!(!m2.input(3, 0., 0., 0., 0., 4, true));
+
+    // The layout origin Mac crosses over the right edge. Discard the local
+    // release that the lock transition itself emitted before login opened.
+    w.drain();
+    m.drain();
+    assert!(m.input(0, 639., 220., 12., 0., 0, false));
+    let release = w.event("release");
+    assert_eq!(release["login"], true);
+    let enter = w.event("native_enter");
+    assert_eq!(enter["login"], true);
+    assert_eq!(enter["paired_pointer"], false);
+    assert_eq!(enter["pointer"], true);
+    assert_eq!(enter["login_generation"], generation);
+    assert!(enter["x"].is_number() && enter["y"].is_number());
+    let token = enter["token"].clone();
+    let entering_motion = w.event("motion");
+    assert_eq!(entering_motion["login"], true);
+    assert_eq!(
+        w.engine
+            .command(json!({"op":"native_probe","token":token}))
+            .unwrap()["ok"],
+        true
+    );
+    assert_eq!(
+        w.engine
+            .command(json!({"op":"native_confirm","token":token}))
+            .unwrap()["ok"],
+        true
+    );
+    m.wait("Mac login entry confirmed", |_| {
+        m.engine.state.lock().router.pending.is_none()
+    });
+    assert_eq!(m.view()["remote"], true);
+    assert_eq!(m.view()["focus"], w.id);
+
+    // Movement reaches the Windows login receiver with the login flag.
+    assert!(m.input(0, 0., 0., 8., 5., 0, false));
+    let moved = w.event("motion");
+    assert_eq!(moved["login"], true);
+    assert!(moved["x"] != entering_motion["x"] || moved["y"] != entering_motion["y"]);
+    assert_eq!(moved["screen"], "0");
+
+    // Full manual keys, including ones outside the Mac lock-screen whitelist.
+    for code in [4, 30, 61] {
+        assert!(m.input(3, 0., 0., 0., 0., code, true));
+        let down = w.event("input");
+        assert_eq!(down["action"], "key");
+        assert_eq!(down["code"], code);
+        assert_eq!(down["down"], true);
+        assert_eq!(down["login"], true);
+        assert_eq!(down["adapt"], false);
+        assert_eq!(down["os"], "macOS");
+        assert!(m.input(3, 0., 0., 0., 0., code, false));
+        let up = w.event("input");
+        assert_eq!(up["action"], "key");
+        assert_eq!(up["code"], code);
+        assert_eq!(up["down"], false);
+        assert_eq!(up["login"], true);
+    }
+    // Buttons 1..5 (left, right, middle) and the wheel.
+    for code in [1, 2, 3, 4, 5] {
+        assert!(m.input(1, 0., 0., 0., 0., code, true));
+        let down = w.event("input");
+        assert_eq!(down["action"], "button");
+        assert_eq!(down["code"], code);
+        assert_eq!(down["down"], true);
+        assert_eq!(down["login"], true);
+        assert!(m.input(1, 0., 0., 0., 0., code, false));
+        let up = w.event("input");
+        assert_eq!(up["action"], "button");
+        assert_eq!(up["code"], code);
+        assert_eq!(up["down"], false);
+        assert_eq!(up["login"], true);
+    }
+    assert!(m.input(2, 0., 0., 0., 120., 0, false));
+    let scroll = w.event("input");
+    assert_eq!(scroll["action"], "scroll");
+    assert_eq!(scroll["dx"], 0.0);
+    assert_eq!(scroll["dy"], 120.0);
+    assert_eq!(scroll["login"], true);
+    assert!(m.input(2, 0., 0., 0., -40., 0, false));
+    let scroll = w.event("input");
+    assert_eq!(scroll["action"], "scroll");
+    assert_eq!(scroll["dy"], -40.0);
+    assert_eq!(scroll["login"], true);
+
+    // Ordinary desktop readiness callbacks cannot clear the login receiver.
+    w.cmd(json!({"op":"receiver_ready","enabled":false}));
+    assert_eq!(w.view()["login_input"], true);
+    assert_eq!(w.view()["session_locked"], true);
+    assert_eq!(login_peer(&m.view(), &w.id)["info"]["login_session"], json!(session));
+    assert_eq!(m.view()["remote"], true);
+    w.cmd(json!({"op":"receiver_ready","enabled":true}));
+    assert_eq!(w.view()["login_input"], true);
+    assert_eq!(login_peer(&m.view(), &w.id)["info"]["login_session"], json!(session));
+    assert_eq!(m.view()["remote"], true);
+    assert!(m.input(3, 0., 0., 0., 0., 4, true));
+    assert_eq!(w.event("input")["login"], true);
+    assert!(m.input(3, 0., 0., 0., 0., 4, false));
+    assert_eq!(w.event("input")["login"], true);
+
+    // A non-origin peer replaying the valid login_session is rejected by
+    // Windows itself; a wrong session from the origin is rejected as well.
+    let epoch = w.view()["layout"]["epoch"].as_str().unwrap().to_owned();
+    let ready_for_m2 = {
+        let t = Instant::now();
+        loop {
+            let ok = {
+                let s = w.engine.state.lock();
+                s.authorized(&m2.id, &s.saved.layout.epoch.clone())
+            };
+            if ok {
+                break true;
+            }
+            if t.elapsed() > Duration::from_secs(6) {
+                break false;
+            }
+            thread::sleep(Duration::from_millis(12));
+        }
+    };
+    assert!(ready_for_m2, "second Mac link never became authorized");
+    w.drain();
+    let forged = |session: &str, seq: u64, focus: u64| -> screenweave::model::Input {
+        serde_json::from_value(json!({
+            "login_session": session, "seq": seq, "focus": focus,
+            "action": "key", "screen": "0", "x": 320.0, "y": 240.0,
+            "code": 30, "down": true, "dx": 0.0, "dy": 0.0
+        }))
+        .unwrap()
+    };
+    w.engine
+        .state
+        .lock()
+        .receive_input(&m2.id, &epoch, forged(&session, 9_000_000, 9_000_000))
+        .unwrap();
+    w.engine
+        .state
+        .lock()
+        .receive_input(
+            &m.id,
+            &epoch,
+            forged(&"0".repeat(32), 9_000_001, 9_000_001),
+        )
+        .unwrap();
+    w.engine
+        .state
+        .lock()
+        .receive_input(&m.id, &epoch, forged("", 9_000_002, 9_000_002))
+        .unwrap();
+    thread::sleep(Duration::from_millis(80));
+    while let Some(e) = w.engine.wait(0) {
+        assert!(
+            !matches!(
+                e["kind"].as_str(),
+                Some("native_enter" | "input" | "motion")
+            ),
+            "unauthorized login input was injected: {e}"
+        );
+    }
+
+    // Clipboard, files, Agent and pairing stay unavailable during login.
+    assert!(m
+        .engine
+        .command(json!({"op":"read","to":w.id}))
+        .is_err());
+    assert!(m
+        .engine
+        .command(json!({"op":"share","to":w.id,"type":"files","paths":[]}))
+        .is_err());
+    assert!(m
+        .engine
+        .command(json!({"op":"share","to":w.id,"type":"text","text":"pin","manual":true}))
+        .is_err());
+    assert!(w
+        .engine
+        .command(json!({"op":"read","to":m.id}))
+        .is_err());
+    assert!(w
+        .engine
+        .command(json!({"op":"share","to":m.id,"type":"files","paths":[]}))
+        .is_err());
+    assert!(w
+        .engine
+        .command(json!({"op":"agent_run","id":m.id,"action":"find"}))
+        .is_err());
+    assert!(w
+        .engine
+        .command(json!({"op":"pairing","enabled":true}))
+        .is_err());
+    assert!(m
+        .engine
+        .command(json!({"op":"agent_run","id":w.id,"action":"find"}))
+        .is_err());
+
+    // Unlock revokes the login session, bumps the generation, keeps links.
+    m.drain();
+    w.cmd(json!({"op":"windows_session","locked":false}));
+    let uv = w.view();
+    assert_eq!(uv["session_locked"], false);
+    assert_eq!(uv["login_input"], false);
+    assert_eq!(uv["login_generation"].as_u64().unwrap(), generation + 1);
+    {
+        let s = w.engine.state.lock();
+        assert!(s.login_enabled && s.login_ready, "flags survive unlock");
+        assert!(!s.receiver_ready && s.login_session.is_empty());
+        assert!(!s.windows_login_armed() && !s.windows_login_receiver());
+    }
+    m.wait("unlock releases the Mac", |v| {
+        v["remote"] == false
+            && login_peer(v, &w.id)["info"]["locked"] == false
+            && login_peer(v, &w.id)["info"]["login_input"].is_null()
+            && login_peer(v, &w.id)["info"]["login_session"].is_null()
+    });
+    assert_eq!(m.view()["focus"], m.id);
+    assert_eq!(m.engine.state.lock().links[&w.id].conn.stable_id(), conn);
+    assert!(m.engine.state.lock().links.contains_key(&w.id));
+    w.wait("Windows links stay alive", |v| {
+        v["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d["online"] == true)
+    });
+    // The normal desktop receiver resumes only after unlocking.
+    w.cmd(json!({"op":"receiver_ready","enabled":true}));
+    m.wait("normal desktop resumes", |v| {
+        let p = login_peer(v, &w.id);
+        p["desktop_edge"] == "right"
+            && p["info"]["control"] == true
+            && p["info"]["login_input"].is_null()
+            && p["info"]["login_session"].is_null()
+    });
+    assert!(m.engine.state.lock().can_input(&w.id));
+    w.drain();
+    assert!(m.input(0, 639., 220., 12., 0., 0, false));
+    let release = w.event("release");
+    assert_eq!(release["login"], false);
+    let enter = w.event("native_enter");
+    assert_eq!(enter["login"], false);
+    assert_eq!(enter["paired_pointer"], true);
+    let token = enter["token"].clone();
+    assert_eq!(
+        w.engine
+            .command(json!({"op":"native_confirm","token":token}))
+            .unwrap()["ok"],
+        true
+    );
+    m.wait("normal entry confirmed", |_| {
+        m.engine.state.lock().router.pending.is_none()
+    });
+    assert!(m.input(3, 0., 0., 0., 0., 4, true));
+    let key = w.event("input");
+    assert_eq!(key["code"], 4);
+    assert_eq!(key["down"], true);
+    assert_eq!(key["login"], false);
+    assert_eq!(key["adapt"], true);
+    assert!(m.input(3, 0., 0., 0., 0., 4, false));
+    assert_eq!(w.event("input")["login"], false);
+}
+
+#[test]
+fn windows_login_ready_false_or_disable_revokes_while_locked_and_rearms() {
+    let m = Desk::new("macOS", 1);
+    let w = Desk::new("Windows", 1);
+    m.pair(&w);
+    m.play();
+    m.live(1);
+    w.live(1);
+    w.cmd(json!({"op":"receiver_ready","enabled":true,"native_ack":true}));
+    m.wait("normal input ready", |_| {
+        m.engine.state.lock().can_input(&w.id)
+    });
+    w.cmd(json!({"op":"windows_login","enabled":true}));
+    w.cmd(json!({"op":"windows_login_ready","enabled":true}));
+    {
+        let s = w.engine.state.lock();
+        assert!(s.login_enabled && s.login_ready && s.receiver_ready);
+        assert!(s.login_session.is_empty());
+        assert!(!s.windows_login_receiver());
+    }
+    assert_eq!(w.view()["login_input"], false);
+    assert_eq!(login_peer(&m.view(), &w.id)["info"]["control"], true);
+    m.drain();
+    w.drain();
+    w.cmd(json!({"op":"windows_session","locked":true}));
+    let gen1 = w.view()["login_generation"].as_u64().unwrap();
+    assert_eq!(w.view()["login_input"], true);
+    m.wait("login receiver advertised", |v| {
+        let p = login_peer(v, &w.id);
+        p["info"]["login_input"] == true
+            && p["info"]["login_session"].is_string()
+            && p["detail"] == "登录界面 · 可穿屏"
+    });
+    let session1 = login_peer(&m.view(), &w.id)["info"]["login_session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(m.input(0, 639., 220., 12., 0., 0, false));
+    let enter = w.event("native_enter");
+    assert_eq!(enter["login"], true);
+    assert_eq!(enter["login_generation"], gen1);
+    assert_eq!(
+        w.engine
+            .command(json!({"op":"native_confirm","token":enter["token"]}))
+            .unwrap()["ok"],
+        true
+    );
+    m.wait("first login entry confirmed", |_| {
+        m.engine.state.lock().router.pending.is_none()
+    });
+    assert!(m.input(3, 0., 0., 0., 0., 4, true));
+    assert_eq!(w.event("input")["login"], true);
+    assert!(m.input(3, 0., 0., 0., 0., 4, false));
+    assert_eq!(w.event("input")["login"], true);
+
+    // windows_login_ready(false) while locked revokes the active session.
+    w.cmd(json!({"op":"windows_login_ready","enabled":false}));
+    let v = w.view();
+    assert_eq!(v["login_input"], false);
+    assert_eq!(v["session_locked"], true);
+    assert_eq!(v["status"], "已锁屏 · 等待本机解锁");
+    assert_eq!(v["login_generation"].as_u64().unwrap(), gen1 + 1);
+    {
+        let s = w.engine.state.lock();
+        assert!(s.login_enabled && !s.login_ready);
+        assert!(!s.receiver_ready && s.login_session.is_empty());
+        assert!(!s.windows_login_armed() && !s.windows_login_receiver());
+        assert!(s.links.contains_key(&m.id), "links stay alive on revoke");
+    }
+    m.wait("revoked session releases Mac", |v| {
+        v["remote"] == false
+            && login_peer(v, &w.id)["info"]["login_input"].is_null()
+            && login_peer(v, &w.id)["info"]["login_session"].is_null()
+            && login_peer(v, &w.id)["online"] == true
+    });
+    w.drain();
+    assert!(!m.input(3, 0., 0., 0., 0., 4, true));
+    assert!(!m.input(0, 639., 220., 12., 0., 0, false));
+    // A stale ordinary receiver_ready callback cannot open normal reception
+    // on a locked Windows session.
+    w.cmd(json!({"op":"receiver_ready","enabled":true}));
+    let v = w.view();
+    assert_eq!(v["receiver_ready"], false);
+    assert_eq!(v["login_input"], false);
+    assert_eq!(v["session_locked"], true);
+    thread::sleep(Duration::from_millis(70));
+    while let Some(e) = w.engine.wait(0) {
+        assert!(
+            !matches!(
+                e["kind"].as_str(),
+                Some("native_enter" | "input" | "motion")
+            ),
+            "revoked login received input: {e}"
+        );
+    }
+    assert!(login_peer(&m.view(), &w.id)["info"]["login_session"].is_null());
+    assert!(!m.engine.state.lock().can_input(&w.id));
+
+    // Re-arming while still locked creates a fresh login_session.
+    w.cmd(json!({"op":"windows_login_ready","enabled":true}));
+    let v = w.view();
+    assert_eq!(v["login_input"], true);
+    assert_eq!(v["login_generation"].as_u64().unwrap(), gen1 + 2);
+    m.wait("re-armed login advertised", |v| {
+        let p = login_peer(v, &w.id);
+        p["info"]["login_input"] == true
+            && p["info"]["login_session"].is_string()
+            && p["info"]["login_session"] != json!(session1)
+            && p["desktop_edge"] == "right"
+    });
+    let session2 = login_peer(&m.view(), &w.id)["info"]["login_session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(session2, session1);
+    assert!(m.input(0, 639., 220., 12., 0., 0, false));
+    let enter = w.event("native_enter");
+    assert_eq!(enter["login"], true);
+    let rejected_token = enter["token"].clone();
+    // native_reject uses the same login route and releases the Mac.
+    let rejected = w
+        .engine
+        .command(json!({"op":"native_reject","token":rejected_token}))
+        .unwrap();
+    assert_eq!(rejected["ok"], true);
+    assert_eq!(rejected["edge"], true);
+    assert_eq!(
+        w.engine
+            .command(json!({"op":"native_confirm","token":rejected_token}))
+            .unwrap()["ok"],
+        false
+    );
+    m.wait("rejected login entry released", |v| v["remote"] == false);
+    // After the short pointer block the same login session is re-advertised
+    // and a fresh, confirmed native entry works.
+    m.wait("pointer block cleared and session re-advertised", |v| {
+        let p = login_peer(v, &w.id);
+        p["info"]["login_input"] == true && p["info"]["login_session"] == json!(session2)
+    });
+    assert!(w.engine.state.lock().windows_login_receiver());
+    w.drain();
+    m.drain();
+    assert!(m.input(0, 639., 220., 12., 0., 0, false));
+    let enter = w.event("native_enter");
+    assert_eq!(enter["login"], true);
+    assert_ne!(enter["token"], rejected_token);
+    assert_eq!(enter["login_generation"], gen1 + 2);
+    let token = enter["token"].clone();
+    assert_eq!(
+        w.engine
+            .command(json!({"op":"native_confirm","token":token}))
+            .unwrap()["ok"],
+        true
+    );
+    m.wait("fresh login entry confirmed", |_| {
+        m.engine.state.lock().router.pending.is_none()
+    });
+    assert_eq!(m.view()["remote"], true);
+
+    // windows_login(false) revokes an active session immediately.
+    let gen = w.view()["login_generation"].as_u64().unwrap();
+    w.cmd(json!({"op":"windows_login","enabled":false}));
+    let v = w.view();
+    assert_eq!(v["login_input"], false);
+    assert_eq!(v["session_locked"], true);
+    assert_eq!(v["status"], "已锁屏 · 等待本机解锁");
+    assert_eq!(v["login_generation"].as_u64().unwrap(), gen + 1);
+    {
+        let s = w.engine.state.lock();
+        assert!(!s.login_enabled && s.login_ready);
+        assert!(!s.receiver_ready && s.login_session.is_empty());
+        assert!(!s.windows_login_receiver());
+        assert!(s.links.contains_key(&m.id));
+    }
+    m.wait("disabled login releases Mac", |v| {
+        v["remote"] == false
+            && login_peer(v, &w.id)["info"]["login_input"].is_null()
+            && login_peer(v, &w.id)["info"]["login_session"].is_null()
+    });
+    // Ready alone cannot reactivate while the policy is disabled.
+    w.cmd(json!({"op":"windows_login_ready","enabled":true}));
+    assert_eq!(w.view()["login_input"], false);
+    assert!(login_peer(&m.view(), &w.id)["info"]["login_session"].is_null());
+    assert!(!m.input(3, 0., 0., 0., 0., 4, true));
+    // Enabling while already locked activates immediately.
+    let gen = w.view()["login_generation"].as_u64().unwrap();
+    w.cmd(json!({"op":"windows_login","enabled":true}));
+    let v = w.view();
+    assert_eq!(v["login_input"], true);
+    assert_eq!(v["session_locked"], true);
+    assert_eq!(v["login_generation"].as_u64().unwrap(), gen + 1);
+    m.wait("re-enabled login advertised", |v| {
+        let p = login_peer(v, &w.id);
+        p["info"]["login_input"] == true
+            && p["info"]["login_session"].is_string()
+            && p["info"]["login_session"] != json!(session2)
+            && p["desktop_edge"] == "right"
+    });
+    let session3 = login_peer(&m.view(), &w.id)["info"]["login_session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(session3, session1);
+    assert_ne!(session3, session2);
+    w.drain();
+    m.drain();
+    assert!(m.input(0, 639., 220., 12., 0., 0, false));
+    let enter = w.event("native_enter");
+    assert_eq!(enter["login"], true);
+    assert_eq!(enter["login_generation"], gen + 1);
+    assert_eq!(
+        w.engine
+            .command(json!({"op":"native_confirm","token":enter["token"]}))
+            .unwrap()["ok"],
+        true
+    );
+    m.wait("re-enabled login confirmed", |_| {
+        m.engine.state.lock().router.pending.is_none()
+    });
+
+    // Unlock revokes but keeps both flags so the next lock is immediate.
+    let gen = w.view()["login_generation"].as_u64().unwrap();
+    w.cmd(json!({"op":"windows_session","locked":false}));
+    assert_eq!(w.view()["login_generation"].as_u64().unwrap(), gen + 1);
+    {
+        let s = w.engine.state.lock();
+        assert!(s.login_enabled && s.login_ready, "flags survive unlock");
+        assert!(!s.receiver_ready && s.login_session.is_empty());
+        assert!(!s.windows_login_receiver());
+    }
+    m.wait("unlocked", |v| {
+        v["remote"] == false && login_peer(v, &w.id)["info"]["locked"] == false
+    });
+    w.drain();
+    m.drain();
+    w.cmd(json!({"op":"windows_session","locked":true}));
+    assert_eq!(w.view()["login_input"], true);
+    assert_eq!(w.view()["login_generation"].as_u64().unwrap(), gen + 2);
+    m.wait("next lock enters login immediately", |v| {
+        let p = login_peer(v, &w.id);
+        p["info"]["login_input"] == true
+            && p["info"]["login_session"].is_string()
+            && p["info"]["login_session"] != json!(session3)
+            && p["desktop_edge"] == "right"
+    });
+    let session4 = login_peer(&m.view(), &w.id)["info"]["login_session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(session4, session1);
+    assert_ne!(session4, session2);
+    assert_ne!(session4, session3);
+    assert!(m.input(0, 639., 220., 12., 0., 0, false));
+    let enter = w.event("native_enter");
+    assert_eq!(enter["login"], true);
+    assert_eq!(enter["login_generation"], gen + 2);
+    assert_eq!(
+        w.engine
+            .command(json!({"op":"native_confirm","token":enter["token"]}))
+            .unwrap()["ok"],
+        true
+    );
+    m.wait("second lock login confirmed", |_| {
+        m.engine.state.lock().router.pending.is_none()
+    });
+}
+
+#[test]
+fn windows_login_boot_host_sequence_enters_login_receiver_without_desktop_handshake() {
+    use screenweave::model::Candidate;
+    let m = Desk::new("macOS", 1);
+    let mut w = Desk::new("Windows", 1);
+    assert_eq!(w.view()["agent_local"], true);
+    m.pair(&w);
+    m.play();
+    m.live(1);
+    w.live(1);
+    w.cmd(json!({"op":"receiver_ready","enabled":true,"native_ack":true}));
+    m.wait("normal input ready", |_| {
+        m.engine.state.lock().can_input(&w.id)
+    });
+    let old_conn = m.engine.state.lock().links[&w.id].conn.stable_id();
+    let screens = m.view()["layout"]["screens"].clone();
+    let epoch = m.view()["layout"]["epoch"].clone();
+    // Boot/login-screen core: own profile and identity, no desktop receiver
+    // handshake, and never a local Agent port even though agent_local is saved.
+    w.config.login_host = true;
+    w.config.receiver_ready = Some(false);
+    let w = w.restart();
+    assert_eq!(w.view()["agent_local"], false);
+    assert_eq!(w.view()["receiver_ready"], false);
+    m.engine.state.lock().discovered(Candidate {
+        id: w.id.clone(),
+        name: "boot login host".into(),
+        os: "Windows".into(),
+        addr: w.addr.parse().unwrap(),
+    });
+    m.wait("Mac reconnected to boot host", |_| {
+        let s = m.engine.state.lock();
+        s.links
+            .get(&w.id)
+            .is_some_and(|p| p.conn.stable_id() != old_conn && p.active)
+    });
+    m.live(1);
+    w.live(1);
+    m.wait("boot desk restored", |v| {
+        v["layout"]["epoch"] == epoch && v["layout"]["screens"] == screens
+    });
+    w.wait("boot host same desk", |v| v["layout"]["epoch"] == epoch);
+    m.drain();
+    w.drain();
+
+    // The --console host order: windows_login, windows_login_ready, lock.
+    w.cmd(json!({"op":"windows_login","enabled":true}));
+    {
+        let s = w.engine.state.lock();
+        assert!(s.login_enabled && !s.login_ready);
+        assert!(!s.receiver_ready && s.login_session.is_empty());
+        assert!(!s.windows_login_receiver());
+    }
+    w.cmd(json!({"op":"windows_login_ready","enabled":true}));
+    {
+        let s = w.engine.state.lock();
+        assert!(s.login_enabled && s.login_ready);
+        assert!(!s.receiver_ready, "unlocked flags are only recorded");
+        assert!(s.login_session.is_empty());
+        assert!(!s.windows_login_armed() && !s.windows_login_receiver());
+    }
+    let v = w.view();
+    assert_eq!(v["login_input"], false);
+    assert_eq!(v["session_locked"], false);
+    assert_eq!(v["agent_local"], false);
+    assert!(login_peer(&m.view(), &w.id)["info"]["login_input"].is_null());
+
+    w.cmd(json!({"op":"windows_session","locked":true}));
+    let v = w.view();
+    assert_eq!(v["session_locked"], true);
+    assert_eq!(v["login_input"], true);
+    assert_eq!(v["status"], "登录界面 · 允许 Mac 键鼠");
+    {
+        let s = w.engine.state.lock();
+        assert!(s.receiver_ready && s.login_session.len() == 32);
+        assert!(s.windows_login_armed() && s.windows_login_receiver());
+        assert!(!s.login_receiver());
+        assert!(s.info().login_input);
+        assert!(!s.info().control);
+    }
+    m.wait("boot login advertised", |v| {
+        let p = login_peer(v, &w.id);
+        p["info"]["login_input"] == true
+            && p["info"]["login_session"].is_string()
+            && p["desktop_edge"] == "right"
+            && p["detail"] == "登录界面 · 可穿屏"
+    });
+    assert_eq!(m.view()["login_input"], false);
+    assert_eq!(m.view()["can_capture"], true);
+    w.drain();
+    assert!(m.input(0, 639., 220., 12., 0., 0, false));
+    let release = w.event("release");
+    assert_eq!(release["login"], true);
+    let enter = w.event("native_enter");
+    assert_eq!(enter["login"], true);
+    assert_eq!(enter["paired_pointer"], false);
+    assert_eq!(enter["pointer"], true);
+    assert!(enter["x"].is_number() && enter["y"].is_number());
+    let token = enter["token"].clone();
+    assert_eq!(
+        w.engine
+            .command(json!({"op":"native_probe","token":token}))
+            .unwrap()["ok"],
+        true
+    );
+    assert_eq!(
+        w.engine
+            .command(json!({"op":"native_confirm","token":token}))
+            .unwrap()["ok"],
+        true
+    );
+    m.wait("boot login confirmed", |_| {
+        m.engine.state.lock().router.pending.is_none()
+    });
+    assert_eq!(m.view()["remote"], true);
+    // PIN digits, Enter, Backspace and right-click/wheel all reach the host.
+    for (code, down) in [
+        (30, true),
+        (30, false),
+        (31, true),
+        (31, false),
+        (42, true),
+        (42, false),
+        (40, true),
+        (40, false),
+    ] {
+        assert!(m.input(3, 0., 0., 0., 0., code, down));
+        let k = w.event("input");
+        assert_eq!(k["action"], "key");
+        assert_eq!(k["code"], code);
+        assert_eq!(k["down"], down);
+        assert_eq!(k["login"], true);
+        assert_eq!(k["adapt"], false);
+    }
+    for code in [2, 3] {
+        assert!(m.input(1, 0., 0., 0., 0., code, true));
+        let b = w.event("input");
+        assert_eq!(b["action"], "button");
+        assert_eq!(b["code"], code);
+        assert_eq!(b["down"], true);
+        assert_eq!(b["login"], true);
+        assert!(m.input(1, 0., 0., 0., 0., code, false));
+        let b = w.event("input");
+        assert_eq!(b["action"], "button");
+        assert_eq!(b["down"], false);
+        assert_eq!(b["login"], true);
+    }
+    assert!(m.input(2, 0., 0., 0., -60., 0, false));
+    let sc = w.event("input");
+    assert_eq!(sc["action"], "scroll");
+    assert_eq!(sc["dx"], 0.0);
+    assert_eq!(sc["dy"], -60.0);
+    assert_eq!(sc["login"], true);
+
+    // Sign-in ends the login session; the retained flags open the next one
+    // (for example after sign-out) at the very next lock.
+    w.cmd(json!({"op":"windows_session","locked":false}));
+    {
+        let s = w.engine.state.lock();
+        assert!(s.login_enabled && s.login_ready);
+        assert!(!s.receiver_ready && s.login_session.is_empty());
+        assert!(!s.windows_login_receiver());
+    }
+    m.wait("boot host unlocked", |v| {
+        v["remote"] == false && login_peer(v, &w.id)["info"]["locked"] == false
+    });
+    w.drain();
+    m.drain();
+    let gen = w.view()["login_generation"].as_u64().unwrap();
+    w.cmd(json!({"op":"windows_session","locked":true}));
+    assert_eq!(w.view()["login_input"], true);
+    assert_eq!(w.view()["login_generation"].as_u64().unwrap(), gen + 1);
+    m.wait("second boot lock enters login immediately", |v| {
+        let p = login_peer(v, &w.id);
+        p["info"]["login_input"] == true
+            && p["info"]["login_session"].is_string()
+            && p["desktop_edge"] == "right"
+    });
+    assert!(m.input(0, 639., 220., 12., 0., 0, false));
+    let enter = w.event("native_enter");
+    assert_eq!(enter["login"], true);
+    assert_eq!(enter["login_generation"], gen + 1);
+    assert_eq!(
+        w.engine
+            .command(json!({"op":"native_confirm","token":enter["token"]}))
+            .unwrap()["ok"],
+        true
+    );
+    m.wait("second boot login confirmed", |_| {
+        m.engine.state.lock().router.pending.is_none()
+    });
 }

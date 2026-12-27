@@ -82,11 +82,21 @@ Windows/Installer/Beacon.cs
 Windows/Installer/ExplorerProbe.cs
 Windows/Installer/InputHost.cs
 Windows/Installer/InputHost.proj
+Windows/Installer/LoginCommon.cs
+Windows/Installer/LoginDisplays.cs
+Windows/Installer/LoginHost.cs
+Windows/Installer/LoginInjector.cs
+Windows/Installer/LoginService.cs
+Windows/Installer/LoginSetup.cs
+Windows/Installer/LoginStart.cs
+Windows/Installer/LoginTask.cs
 Windows/Installer/Setup.cs
 Windows/Keys.cs
 Windows/LinkViews.cs
 Windows/LocalUpdate.cs
 Windows/LogitechPort.cs
+Windows/LoginPackage.cs
+Windows/LoginProxy.cs
 Windows/MixedWindowsTest.cs
 Windows/MonitorIdentity.cs
 Windows/MousePanel.cs
@@ -162,6 +172,7 @@ macOS/Info.plist
 macOS/Input.swift
 macOS/Keys.swift
 macOS/LinkViews.swift
+macOS/LoginHID.swift
 macOS/MasterGesture.swift
 macOS/Pairing.swift
 macOS/Pairing/Info.plist
@@ -173,6 +184,7 @@ macOS/SoftwareUpdates.swift
 macOS/Store.swift
 macOS/Support.swift
 macOS/Window.swift
+macOS/WindowsLogin.swift
 macOS/main.swift
 scripts/Icon.swift
 scripts/build-Android.ps1
@@ -204,6 +216,7 @@ scripts/test-input-mac.sh
 scripts/test-pairing-mac.sh
 scripts/test-update-win.ps1
 scripts/update-windows-local.ps1
+scripts/windows-login.ps1
 tests/activation_win.py
 tests/agent_codex.py
 tests/agent_mcp.py

@@ -9,7 +9,7 @@ use std::{
     net::SocketAddr,
     path::PathBuf,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub const LEASE: Duration = Duration::from_millis(2650);
@@ -18,13 +18,45 @@ fn supports_tablet_reconnect(platform: &str) -> bool {
     matches!(platform, "Windows" | "macOS")
 }
 
-/// Preserve the slot during sleep. Only an opted-in source keeps a public
-/// discovery marker, and it is valid for the original layout only.
+const SLEEP_RESERVE: u64 = 12 * 60 * 60;
+const IDLE_TABLET_RETRY: Duration = Duration::from_secs(60);
+const IDLE_DIAL: Duration = Duration::from_secs(7);
+
+// A discovery record can expedite an ordinary connection attempt, never
+// grant input. If the first address was the cached address of a desktop
+// starting up, allow one correction without resetting the cooldown.
+enum DesktopHint {
+    Pending,
+    Cooldown {
+        until: Instant,
+        replaceable: Option<SocketAddr>,
+    },
+}
+
+fn wall_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+impl TabletSleep {
+    // Reject expired records and implausible future dates after a clock
+    // change. Restarting the desktop never renews an Android sleep.
+    fn remaining(&self, now: u64) -> Option<Duration> {
+        let seconds = self.expires_at.checked_sub(now)?;
+        (1..=SLEEP_RESERVE)
+            .contains(&seconds)
+            .then(|| Duration::from_secs(seconds))
+    }
+}
+
+/// The rate limit and status belong to the running process. A saved
+/// subscription alone never authorizes input or starts a wake attempt.
 #[derive(Default)]
 pub(crate) struct SleepingPeer {
-    pub marker: String,
-    pub epoch: String,
     pub last_signal: Option<Instant>,
+    pub retry_after: Option<Instant>,
     pub timed_out: bool,
 }
 pub struct State {
@@ -41,10 +73,14 @@ pub struct State {
     pub events: Arc<Events>,
     pub links: BTreeMap<Id, Link>,
     pub nearby: BTreeMap<Id, Candidate>,
+    desktop_hints: BTreeMap<Id, DesktopHint>,
     pub dialing: HashSet<SocketAddr>,
     pub hook_route: Arc<std::sync::atomic::AtomicU8>,
     pub(crate) deferred_buttons: Arc<crate::input::DeferredButtons>,
     pub receiver_ready: bool,
+    // Runtime-only Windows login-screen receiver policy. Never persisted.
+    pub login_enabled: bool,
+    pub login_ready: bool,
     pub(crate) file_inbox: bool,
     pub(crate) native_ack: bool,
     pub(crate) native_token: u64,
@@ -142,10 +178,13 @@ impl State {
             events,
             links: BTreeMap::new(),
             nearby: BTreeMap::new(),
+            desktop_hints: BTreeMap::new(),
             dialing: HashSet::new(),
             hook_route: Default::default(),
             deferred_buttons: Default::default(),
             receiver_ready: cfg.receiver_ready.unwrap_or(true),
+            login_enabled: false,
+            login_ready: false,
             file_inbox: cfg.file_inbox,
             native_ack: false,
             native_token: 0,
@@ -184,6 +223,7 @@ impl State {
             next_ping: Instant::now(),
             next_dial: Instant::now(),
         };
+        s.restore_sleeping_tablets();
         if s.leader() {
             s.rebuild(true)
         }
@@ -201,9 +241,58 @@ impl State {
                 p.active && p.alive.elapsed() < LEASE && p.conn.close_reason().is_none()
             })
     }
+    pub(crate) fn windows_locked(&self) -> bool {
+        self.os == "Windows" && self.locked
+    }
+    /// A workstation lock revokes the whole local interaction, not the LAN
+    /// pairing. Only this computer's session notification may clear it. It
+    /// never creates a lock-screen input grant or accepts a remote unlock.
+    pub(crate) fn windows_session(&mut self, locked: bool) -> Result<()> {
+        if locked == self.locked {
+            return Ok(());
+        }
+        if locked {
+            self.pairing_open(false)?;
+            self.close_bridge(None);
+            self.input_health.desktop_interruptions += u64::from(self.receiver_ready);
+        }
+        self.locked = locked;
+        // Reuse the established non-interactive state for older peers,
+        // including their file, clipboard, and Agent permission checks.
+        self.screen_off = locked;
+        self.login_generation = self.login_generation.wrapping_add(1);
+        self.login_session.clear();
+        self.receiver_ready = false;
+        self.pointer_blocked_until = None;
+        self.reset();
+        if locked {
+            let guests: Vec<_> = self
+                .links
+                .iter()
+                .filter(|(_, p)| p.temporary)
+                .map(|(id, p)| (id.clone(), p.conn.stable_id()))
+                .collect();
+            for (id, conn) in guests {
+                self.disconnected(&id, conn, "Windows 已锁屏");
+            }
+            // The local native login path is already ready: open the manual
+            // login window for the current layout source. Whether that source
+            // really is an eligible Mac is rechecked by windows_login_receiver.
+            if self.login_enabled && self.login_ready {
+                self.receiver_ready = true;
+                self.login_session = token();
+            }
+        } else if !self.suspended {
+            self.next_ping = Instant::now();
+            self.next_dial = self.next_ping;
+        }
+        self.broadcast(Message::Info(self.info()));
+        Ok(())
+    }
     pub fn ready(&self) -> bool {
         let l = &self.saved.layout;
         self.lead_ready
+            && (!self.windows_locked() || self.windows_login_receiver())
             && !self.local_stop()
             && !l.paused
             && self.live(&l.lead)
@@ -232,7 +321,7 @@ impl State {
         id == self.me
             || (self.authorized(id, &self.saved.layout.epoch)
                 && self.links[id].info.as_ref().is_some_and(|i| {
-                    i.control
+                    (i.control && !i.screen_off && !i.locked)
                         || (self.os == "Windows"
                             && self.source()
                             && self.saved.layout.mouse
@@ -242,6 +331,19 @@ impl State {
                             && i.locked
                             && i.screen_off
                             && !i.login_session.is_empty())
+                        // A locked Windows login screen can receive manual
+                        // keyboard and mouse input from this Mac as the current
+                        // layout source. The Windows side still verifies the
+                        // login session value and every eligibility condition.
+                        || (self.os == "macOS"
+                            && self.source()
+                            && self.saved.layout.mouse
+                            && self.saved.layout.keys
+                            && !self.local_stop()
+                            && !self.guest(id)
+                            && self.links[id].dev.os == "Windows"
+                            && !self.links[id].bluetooth
+                            && i.login_input)
                 }))
     }
     fn auto_login_mouse(&self) -> bool {
@@ -278,6 +380,93 @@ impl State {
                 .is_some_and(|d| d.os == "Windows")
             && !self.guest(origin)
     }
+    /// Policy for the Windows login-screen receiver, without the runtime
+    /// receiver_ready/login_session handshake values. Only the current layout
+    /// origin, a long-term paired non-guest macOS device over LAN, may inject
+    /// manual keyboard and mouse input into the locked Windows session.
+    pub fn windows_login_armed(&self) -> bool {
+        let l = &self.saved.layout;
+        let origin = l.origin();
+        self.os == "Windows"
+            && self.locked
+            && self.screen_off
+            && self.login_enabled
+            && self.login_ready
+            && !self.local_stop()
+            && !l.paused
+            && self.saved.prefs.control
+            && l.mouse
+            && l.keys
+            && !origin.is_empty()
+            && origin != self.me
+            && !self.guest(origin)
+            && self
+                .saved
+                .trusted
+                .get(origin)
+                .is_some_and(|d| d.os == "macOS")
+            && !self.links.get(origin).is_some_and(|p| p.bluetooth)
+    }
+    /// Windows is actively receiving manual login-screen input. Clipboard,
+    /// files, Agent and normal `control` stay unavailable because screen_off
+    /// is true throughout the login session.
+    pub fn windows_login_receiver(&self) -> bool {
+        self.windows_login_armed() && self.receiver_ready && !self.login_session.is_empty()
+    }
+    /// windows_login / windows_login_ready(true). While unlocked this only
+    /// records the policy flags. While locked it opens (or keeps) the login
+    /// receiver as soon as the policy conditions hold.
+    fn activate_windows_login(&mut self) -> bool {
+        if !self.windows_login_armed() {
+            return false;
+        }
+        if self.login_session.is_empty() {
+            self.login_session = token();
+            self.login_generation = self.login_generation.wrapping_add(1);
+        }
+        self.receiver_ready = true;
+        self.broadcast(Message::Info(self.info()));
+        self.events.changed();
+        true
+    }
+    /// windows_login(false) / windows_login_ready(false). An active login
+    /// session on the locked Windows session is revoked immediately; LAN
+    /// links and the pairing stay alive. Unlocked normal reception is never
+    /// touched by the login readiness flags.
+    fn revoke_windows_login(&mut self) -> bool {
+        if !self.windows_locked() || (!self.receiver_ready && self.login_session.is_empty()) {
+            return false;
+        }
+        self.release_input();
+        self.login_session.clear();
+        self.receiver_ready = false;
+        self.login_generation = self.login_generation.wrapping_add(1);
+        self.broadcast(Message::Info(self.info()));
+        self.events.changed();
+        true
+    }
+    pub(crate) fn set_windows_login(&mut self, enabled: bool) {
+        self.login_enabled = enabled;
+        if enabled {
+            self.activate_windows_login();
+        } else {
+            self.revoke_windows_login();
+        }
+    }
+    pub(crate) fn set_windows_login_ready(&mut self, ready: bool) {
+        if ready {
+            // `login_ready` reports that the local native injection path is
+            // ready for native_enter/native_poll. A boot/login-screen host
+            // opens its core without a desktop receiver handshake.
+            self.native_ack = true;
+        }
+        self.login_ready = ready;
+        if ready {
+            self.activate_windows_login();
+        } else {
+            self.revoke_windows_login();
+        }
+    }
     // Android's NSD subscription and the per-peer Info message must agree.
     // The selected source must survive loss of its link while asleep. Only
     // an acknowledged, live source can start a new subscription.
@@ -300,6 +489,114 @@ impl State {
                 .get(id)
                 .is_some_and(|p| p.temporary || p.bluetooth)
     }
+    pub(crate) fn refresh_network(&mut self) {
+        for sleep in self.sleeping_peers.values_mut() {
+            sleep.retry_after = None;
+        }
+        self.next_dial = Instant::now();
+        self.next_ping = self.next_dial;
+    }
+    // Discovery belongs to the current source and this display sleep, not
+    // the desk geometry. A fresh gesture still binds to the current epoch.
+    fn prune_tablet_sleep(&mut self) {
+        let layout = &self.saved.layout;
+        let allowed = supports_tablet_reconnect(&self.os)
+            && !layout.paused
+            && layout.mouse
+            && layout.origin() == self.me
+            && (self.leader() || self.saved.trusted.contains_key(&layout.lead));
+        let now = wall_seconds();
+        self.saved.tablet_sleep.retain(|id, slot| {
+            allowed
+                && valid_id(id)
+                && valid_wake_hint(&slot.marker)
+                && slot.remaining(now).is_some()
+                && self
+                    .saved
+                    .trusted
+                    .get(id)
+                    .is_some_and(|d| d.os == "Android")
+                && !layout.guests.contains(id)
+                && layout.screens.iter().any(|s| s.node == *id)
+        });
+    }
+    fn restore_sleeping_tablets(&mut self) {
+        if self.saved.tablet_sleep.is_empty() {
+            return;
+        }
+        let before = self.saved.tablet_sleep.len();
+        self.prune_tablet_sleep();
+        self.dirty |= before != self.saved.tablet_sleep.len();
+        let now = wall_seconds();
+        for (id, slot) in &self.saved.tablet_sleep {
+            let displays: Vec<_> = self
+                .saved
+                .layout
+                .screens
+                .iter()
+                .filter(|s| s.node == *id)
+                .map(|s| Display {
+                    id: s.id.clone(),
+                    w: s.w,
+                    h: s.h,
+                    ..Display::default()
+                })
+                .collect();
+            if displays.is_empty() || validate_displays(&displays).is_err() {
+                continue;
+            }
+            if let Some(remaining) = slot.remaining(now) {
+                self.recovering
+                    .insert(id.clone(), (Instant::now() + remaining, displays));
+                self.sleeping_peers
+                    .insert(id.clone(), SleepingPeer::default());
+            }
+        }
+    }
+    fn remember_tablet_sleep(&mut self, id: &str) {
+        let link = &self.links[id];
+        let Some(info) = &link.info else { return };
+        if link.dev.os != "Android" && !self.saved.tablet_sleep.contains_key(id) {
+            return;
+        }
+        if !supports_tablet_reconnect(&self.os)
+            || link.dev.os != "Android"
+            || link.temporary
+            || link.bluetooth
+            || !self.saved.trusted.contains_key(id)
+            || self.halted
+            || !info.screen_off
+            || info.halted
+            || !info.wake_display
+            || !valid_wake_hint(&info.wake_hint)
+            || info.lead != self.saved.layout.lead
+            || self.saved.layout.origin() != self.me
+            || !self.saved.layout.mouse
+            || self.saved.layout.paused
+        {
+            self.dirty |= self.saved.tablet_sleep.remove(id).is_some();
+            return;
+        }
+        if self
+            .saved
+            .tablet_sleep
+            .get(id)
+            .is_some_and(|s| s.marker == info.wake_hint)
+        {
+            return;
+        }
+        self.dirty |= self.saved.tablet_sleep.remove(id).is_some();
+        if link.ack == self.saved.layout.epoch {
+            self.saved.tablet_sleep.insert(
+                id.into(),
+                TabletSleep {
+                    marker: info.wake_hint.clone(),
+                    expires_at: wall_seconds() + SLEEP_RESERVE,
+                },
+            );
+            self.dirty = true;
+        }
+    }
     pub fn can_wake(&self, id: &str) -> bool {
         self.source()
             && !self.guest(id)
@@ -321,13 +618,17 @@ impl State {
         {
             return true;
         }
-        self.last_wake = Some(Instant::now());
-        self.tell(
+        let sent = self.tell(
             id,
             Message::WakeDisplay {
                 epoch: self.saved.layout.epoch.clone(),
             },
-        )
+        );
+        if sent {
+            self.last_wake = Some(Instant::now());
+            self.input_health.wake_requests += 1;
+        }
+        sent
     }
     pub fn source(&self) -> bool {
         self.ready() && !self.screen_off && self.saved.layout.origin() == self.me
@@ -336,11 +637,12 @@ impl State {
         let p = &self.saved.prefs;
         Info {
             locked: self.locked,
-            login_session: if self.login_receiver() {
+            login_session: if self.login_receiver() || self.windows_login_receiver() {
                 self.login_session.clone()
             } else {
                 String::new()
             },
+            login_input: self.windows_login_receiver(),
             agent: true,
             agent_granted: None,
             displays: self.displays.clone(),
@@ -409,6 +711,32 @@ impl State {
         self.dirty = false;
         Ok(())
     }
+    fn desktop_edge(&self, id: &str) -> Option<&'static str> {
+        let layout = &self.saved.layout;
+        if self.os != "macOS"
+            || !self.source()
+            || !layout.mouse
+            || self.router.cursor_locked
+            || !self.can_input(id)
+            || self.guest(id)
+            || !self.links.get(id).is_some_and(|p| {
+                p.dev.os == "Windows"
+                    && !p.bluetooth
+                    && p.info
+                        .as_ref()
+                        .is_some_and(|i| (!i.locked && !i.screen_off && i.control) || i.login_input)
+            })
+        {
+            return None;
+        }
+        let mut longest = None;
+        for local in layout.screens.iter().filter(|s| s.node == self.me) {
+            for other in layout.screens.iter().filter(|s| s.node == id) {
+                longest = longest.max(local.shared_edge(other, self.saved.prefs.corner_size));
+            }
+        }
+        longest.map(|(_, direction)| direction)
+    }
     pub(crate) fn view(&self, ips: &[String]) -> Value {
         let l = &self.saved.layout;
         let mut peers = Vec::new();
@@ -435,6 +763,13 @@ impl State {
                 None => "正在读取共享设置",
                 Some(i) if i.lead != l.lead => "主设备不同，请先统一主设备",
                 Some(i) if i.halted => "对方已暂停",
+                Some(i) if i.login_input => {
+                    if self.can_input(id) {
+                        "登录界面 · 可穿屏"
+                    } else {
+                        "登录界面 · 需要共享键盘和鼠标"
+                    }
+                }
                 Some(i) if i.locked && !i.login_session.is_empty() && self.can_input(id) => {
                     if self.links[id].dev.os == "Android" {
                         "已亮屏 · 鼠标解锁"
@@ -442,6 +777,7 @@ impl State {
                         "已亮屏 · 再次碰边可手动登录"
                     }
                 }
+                Some(i) if i.locked && d.os == "Windows" => "已锁屏 · 等待本机解锁",
                 Some(i) if i.locked && self.source() && (!l.keys || !l.mouse) => {
                     "已锁屏 · 手动登录需同时共享键盘和鼠标"
                 }
@@ -469,7 +805,7 @@ impl State {
             peers.push(
                 json!({"id":id,"name":d.name,"os":d.os,"addr":if bluetooth || d.addr.port()==0 {"蓝牙".into()} else {d.addr.to_string()},"online":online,"detail":detail,"bluetooth":bluetooth,"reconnecting":!online && self.recovering.contains_key(id),
                 "info":p.and_then(|p|p.info.as_ref()),"ready":self.authorized(id,&l.epoch),"can_wake":self.can_wake(id),
-                "wake_source":self.tablet_wake_source(id),
+                "wake_source":self.tablet_wake_source(id),"desktop_edge":self.desktop_edge(id),
                 "file_folders":inbox.is_ok() && self.folder_peer(id),
                 "file_send":file_send,"file_direct_note":legacy.err().unwrap_or_default(),
                 "file_paste_note":self.file_route(id,"files").err().unwrap_or_default(),
@@ -491,6 +827,10 @@ impl State {
             .collect();
         let state = if self.suspended {
             "系统休眠"
+        } else if self.windows_login_receiver() {
+            "登录界面 · 允许 Mac 键鼠"
+        } else if self.windows_locked() {
+            "已锁屏 · 等待本机解锁"
         } else if self.screen_off && self.live(&l.lead) && self.lead_ready {
             "息屏保持连接"
         } else if self.halted {
@@ -524,9 +864,10 @@ impl State {
                 .keys()
                 .any(|id| self.can_input(id) || self.can_wake(id))
                 || self
-                    .sleeping_peers
+                    .saved
+                    .tablet_sleep
                     .keys()
-                    .any(|id| self.can_signal_sleeping(id)));
+                    .any(|id| self.can_arm_tablet_edge(id)));
         let use_keyboard = !l.mouse
             && l.keys
             && !l.target.is_empty()
@@ -554,6 +895,7 @@ impl State {
         view["pair_temporary"] = json!(self.pair_temporary);
         view["receiver_ready"] = json!(self.receiver_ready && !self.screen_off);
         view["screen_off"] = json!(self.screen_off);
+        view["session_locked"] = json!(self.windows_locked());
         view["login_generation"] = json!(self.login_generation);
         view["first_pair_defaults"] =
             json!(self.saved.first_pair_defaults && self.saved.trusted.is_empty());
@@ -583,7 +925,8 @@ impl State {
         }
         view["auto_login_mouse"] = json!(self.auto_login_mouse());
         view["login_device"] = json!(self.saved.login_device);
-        view["login_input"] = json!(self.login_receiver() && self.authorized(l.origin(), &l.epoch));
+        view["login_input"] = json!((self.login_receiver() || self.windows_login_receiver())
+            && self.authorized(l.origin(), &l.epoch));
         view["connection_stats"] = json!({"timeouts":self.lost_heartbeats,"closed":self.dropped_links,"resumes":self.resumes,"last":self.last_disconnect,"last_link":self.last_link_status()});
         view["connection_stats"]["wake_signals"] = json!(self.input_health.wake_signals);
         view["connection_stats"]["rejoined_wakes"] = json!(self.input_health.rejoined_wakes);
@@ -618,6 +961,7 @@ impl State {
         debug_assert!(self.leader());
         self.reset();
         self.saved.layout.epoch = token();
+        self.prune_tablet_sleep();
         self.saved.layout.guests = self
             .links
             .iter()
@@ -718,6 +1062,7 @@ impl State {
         if changed {
             self.reset();
             self.saved.layout = l;
+            self.prune_tablet_sleep();
             self.remember_positions();
             self.lead_ready = true;
             if self.locked {
@@ -771,6 +1116,7 @@ impl State {
         self.undo = None;
         l.epoch = token();
         self.saved.layout = l;
+        self.saved.tablet_sleep.clear();
         if self.leader()
             && (changed_origin || self.saved.profiles.contains_key(self.saved.layout.origin()))
         {
@@ -796,6 +1142,10 @@ impl State {
             self.update_layout();
         } else {
             self.halted = paused;
+            if paused && !self.saved.tablet_sleep.is_empty() {
+                self.saved.tablet_sleep.clear();
+                self.persist();
+            }
             self.broadcast(Message::Info(self.info()));
         }
         self.notify(if paused {
@@ -843,6 +1193,11 @@ impl State {
         self.assistant.remove(id);
         p.close();
         if p.active {
+            let edge_retry = self
+                .router
+                .wake_attempt
+                .as_mut()
+                .is_some_and(|w| w.disconnected(id));
             self.dropped_links += 1;
             self.last_disconnect = reason;
             let platform = match p.dev.os.as_str() {
@@ -863,25 +1218,20 @@ impl State {
             if self.saved.trusted.contains_key(id) && !self.closed {
                 if let Some(i) = p.info.as_ref() {
                     let reserve = if i.screen_off && !i.halted {
-                        let hint = if supports_tablet_reconnect(&self.os)
-                            && p.dev.os == "Android"
-                            && !p.bluetooth
-                            && i.wake_display
-                            && i.lead == self.saved.layout.lead
-                            && p.ack == self.saved.layout.epoch
-                            && self.saved.layout.origin() == self.me
-                            && valid_wake_hint(&i.wake_hint)
-                        {
+                        // A sleeping Android can briefly answer a connection,
+                        // then freeze again. A background dial must not start
+                        // another rapid dial/timeout cycle. Incoming sessions
+                        // and deliberate wake gestures are never delayed.
+                        let idle = !edge_retry && self.saved.tablet_sleep.contains_key(id);
+                        let retry_after = idle.then(|| Instant::now() + IDLE_TABLET_RETRY);
+                        self.sleeping_peers.insert(
+                            id.to_owned(),
                             SleepingPeer {
-                                marker: i.wake_hint.clone(),
-                                epoch: p.ack.clone(),
+                                retry_after,
                                 ..Default::default()
-                            }
-                        } else {
-                            SleepingPeer::default()
-                        };
-                        self.sleeping_peers.insert(id.to_owned(), hint);
-                        12 * 60 * 60
+                            },
+                        );
+                        SLEEP_RESERVE
                     } else {
                         20
                     };
@@ -1108,6 +1458,7 @@ impl State {
                     if offline {
                         self.transfers.forget(id);
                     }
+                    self.remember_tablet_sleep(id);
                     self.revoke_transfers(id);
                     if self.leader() {
                         self.rebuild(false)
@@ -1150,6 +1501,7 @@ impl State {
                 let changes = link.ack != epoch;
                 link.ack = epoch.clone();
                 if changes {
+                    self.remember_tablet_sleep(id);
                     self.events.changed()
                 }
                 if self.saved.layout.lead == id
@@ -1238,6 +1590,25 @@ impl State {
         }
         Ok(())
     }
+    pub fn discovered(&mut self, peer: Candidate) {
+        // Use only the platform from the saved pairing. A public mDNS
+        // record cannot opt a phone, a guest or an unknown peer into this.
+        if !self.local_stop()
+            && !self.links.contains_key(&peer.id)
+            && matches!(self.os.as_str(), "macOS" | "Windows")
+            && self
+                .saved
+                .trusted
+                .get(&peer.id)
+                .is_some_and(|d| d.addr.port() != 0 && matches!(d.os.as_str(), "Windows" | "macOS"))
+        {
+            self.desktop_hints
+                .entry(peer.id.clone())
+                .or_insert(DesktopHint::Pending);
+        }
+        self.nearby.insert(peer.id.clone(), peer);
+        self.events.changed();
+    }
     pub fn ticks(&mut self) -> Vec<(SocketAddr, String)> {
         let now = Instant::now();
         let mut connect = vec![];
@@ -1271,6 +1642,13 @@ impl State {
         if was != self.recovering.len() {
             self.sleeping_peers
                 .retain(|id, _| self.recovering.contains_key(id));
+            let prior = self.saved.tablet_sleep.len();
+            self.saved
+                .tablet_sleep
+                .retain(|id, _| self.recovering.contains_key(id) || self.links.contains_key(id));
+            if prior != self.saved.tablet_sleep.len() {
+                self.persist()
+            }
             if self.leader() {
                 self.rebuild(false)
             }
@@ -1279,16 +1657,67 @@ impl State {
         self.input_tick();
         self.expire_transfers();
         if now >= self.next_ping {
+            if !self.saved.tablet_sleep.is_empty() {
+                let prior = self.saved.tablet_sleep.len();
+                let time = wall_seconds();
+                self.saved
+                    .tablet_sleep
+                    .retain(|_, s| s.remaining(time).is_some());
+                if prior != self.saved.tablet_sleep.len() {
+                    self.persist();
+                }
+            }
             self.next_ping =
                 now + Duration::from_millis(if self.os == "Android" { 580 } else { 750 });
             self.broadcast(Message::Heartbeat {
                 epoch: self.saved.layout.epoch.clone(),
             });
         }
-        if now >= self.next_dial && !self.suspended {
+        let regular = now >= self.next_dial && !self.suspended;
+        let expedite = !regular && !self.local_stop();
+        self.desktop_hints.retain(|id, hint| {
+            let candidate = self.nearby.get(id).map(|p| p.addr);
+            let (until, correction) = match *hint {
+                DesktopHint::Pending => (now + IDLE_DIAL, false),
+                DesktopHint::Cooldown { until, replaceable } => {
+                    if now >= until {
+                        return false;
+                    }
+                    let (Some(prior), Some(next)) = (replaceable, candidate) else {
+                        return true;
+                    };
+                    if next == prior || !crate::security::local_addr(next) {
+                        return true;
+                    }
+                    (until, true)
+                }
+            };
+            // Recheck the pairing before every dial. Don't let a hint target
+            // an Android device, a temporary link or an unrelated address.
+            let mut replaceable = None;
+            if let (Some(saved), Some(addr)) = (self.saved.trusted.get(id), candidate) {
+                if expedite
+                    && matches!(saved.os.as_str(), "Windows" | "macOS")
+                    && saved.addr.port() != 0
+                    && !self.saved.layout.guests.contains(id)
+                    && !self.links.contains_key(id)
+                    && !self.sleeping_peers.contains_key(id)
+                    && !self.dialing.contains(&addr)
+                    && crate::security::local_addr(addr)
+                {
+                    connect.push((addr, id.clone()));
+                    if !correction && addr == saved.addr {
+                        replaceable = Some(addr);
+                    }
+                }
+            }
+            *hint = DesktopHint::Cooldown { until, replaceable };
+            true
+        });
+        if regular {
             self.next_dial = now
                 + if self.recovering.len() == self.sleeping_peers.len() {
-                    Duration::from_secs(7)
+                    IDLE_DIAL
                 } else {
                     Duration::from_millis(1000)
                 };
@@ -1296,6 +1725,16 @@ impl State {
                 if !self.links.contains_key(id) {
                     let addr = self.nearby.get(id).map(|p| p.addr).unwrap_or(d.addr);
                     if addr.port() != 0 && !self.dialing.contains(&addr) {
+                        if let Some(sleep) = self
+                            .sleeping_peers
+                            .get_mut(id)
+                            .filter(|_| self.saved.tablet_sleep.contains_key(id))
+                        {
+                            if sleep.retry_after.is_some_and(|until| now < until) {
+                                continue;
+                            }
+                            sleep.retry_after = Some(now + IDLE_TABLET_RETRY);
+                        }
                         connect.push((addr, id.clone()))
                     }
                 }

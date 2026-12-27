@@ -8,6 +8,8 @@ using System.Reflection;
 using System.Linq;
 using System.Windows.Forms;
 using System.Collections.Generic;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Win32;
 using ScreenWeave;
 class Setup {
@@ -48,8 +50,104 @@ class Setup {
     static bool SendTo(string path,string exe,bool install){
         return ShellLinks.ManualLink(path,exe,install);
     }
+    // ---- login-screen keyboard/mouse service cleanup ----
+    // The privileged login component is machine-wide for this user's SID.
+    // Uninstalling the desktop app must not leave its LocalSystem service
+    // behind, so it is removed first through the embedded ScreenWeave.Login.exe
+    // (one UAC prompt). A cancelled prompt or failed removal aborts the whole
+    // uninstall before anything else is deleted.
+    static string LoginServiceName(string sid){
+        using(var sha=SHA256.Create()){
+            byte[] bytes=sha.ComputeHash(Encoding.UTF8.GetBytes(sid));
+            var hex=new StringBuilder(bytes.Length*2);
+            for(int i=0;i<bytes.Length;i++)hex.Append(bytes[i].ToString("x2"));
+            return "ScreenWeave.Login."+hex.ToString(0,12);
+        }
+    }
+    static bool LoginServicePresent(string sid,string name){
+        try{
+            using(var key=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\"+name,false)){
+                if(key!=null)return true;
+            }
+        }catch{}
+        try{
+            string dir=Path.Combine(Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"ScreenWeave.Login"),sid));
+            if(Directory.Exists(dir)||File.Exists(Path.Combine(dir,"ScreenWeave.Login.exe")))return true;
+        }catch{}
+        try{
+            string dir=Path.Combine(Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),"ScreenWeave"),"Login"),sid);
+            if(Directory.Exists(dir))return true;
+        }catch{}
+        return false;
+    }
+    static byte[] LoginServicePayload(){
+        using(var resource=Assembly.GetExecutingAssembly().GetManifestResourceStream("ScreenWeave.Login.exe")){
+            if(resource==null||resource.Length<8192||resource.Length>64L*1024*1024)throw new InvalidDataException("内置登录服务组件无效。");
+            var bytes=new byte[(int)resource.Length];
+            int off=0;
+            while(off<bytes.Length){
+                int n=resource.Read(bytes,off,bytes.Length-off);
+                if(n<=0)break;
+                off+=n;
+            }
+            if(off!=bytes.Length||bytes[0]!=0x4D||bytes[1]!=0x5A)throw new InvalidDataException("内置登录服务组件无效。");
+            return bytes;
+        }
+    }
+    // Read-only check used by /verify: the embedded helper is a managed
+    // ScreenWeave.Login assembly. Never starts or elevates it.
+    static void VerifyLoginPayload(){
+        byte[] bytes=LoginServicePayload();
+        string file=Path.Combine(Path.GetTempPath(),"ScreenWeave.Login-verify-"+Guid.NewGuid().ToString("N")+".exe");
+        try{
+            File.WriteAllBytes(file,bytes);
+            if(AssemblyName.GetAssemblyName(file).Name!="ScreenWeave.Login")throw new InvalidDataException("内置登录服务组件无效。");
+        }finally{try{File.Delete(file);}catch{}}
+    }
+    static void RemoveLoginService(string sid){
+        string dir=Path.Combine(Path.GetTempPath(),"ScreenWeave.Login-Uninstall-"+Guid.NewGuid().ToString("N"));
+        string exe=Path.Combine(dir,"ScreenWeave.Login.exe");
+        Directory.CreateDirectory(dir);
+        try{
+            byte[] payload=LoginServicePayload();
+            using(var output=new FileStream(exe,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                output.Write(payload,0,payload.Length);
+                output.Flush(true);
+            }
+            var start=new ProcessStartInfo{
+                FileName=exe,Arguments="--remove "+sid,WorkingDirectory=Path.GetTempPath(),UseShellExecute=true,Verb="runas"
+            };
+            using(var child=Process.Start(start)){
+                if(child==null)throw new InvalidOperationException("未能启动登录服务卸载，已取消卸载。");
+                if(!child.WaitForExit(90000)){
+                    try{if(!child.HasExited)child.Kill();}catch{}
+                    throw new InvalidOperationException("等待 Windows 确认超时，已取消卸载。登录服务未移除。");
+                }
+                if(child.ExitCode!=0)throw new InvalidOperationException("未能移除登录界面键鼠服务（退出码 "+child.ExitCode+"），已取消卸载。请稍后重试，或先退出屏间再卸载。");
+            }
+        }catch(System.ComponentModel.Win32Exception e){
+            if(e.NativeErrorCode==1223)throw new InvalidOperationException("已取消 Windows 管理员确认。登录服务未移除，卸载已中止。");
+            throw new InvalidOperationException("无法启动登录服务卸载，已取消卸载。登录服务未移除。");
+        }catch(InvalidOperationException){throw;}
+        catch(IOException){throw new InvalidOperationException("无法准备登录服务卸载，已取消卸载。登录服务未移除。");}
+        catch(UnauthorizedAccessException){throw new InvalidOperationException("无法准备登录服务卸载，已取消卸载。登录服务未移除。");}
+        finally{
+            for(int i=0;i<12;i++){
+                try{
+                    if(File.Exists(exe))File.Delete(exe);
+                    if(!Directory.Exists(dir))break;
+                    if(!Directory.EnumerateFileSystemEntries(dir).Any())Directory.Delete(dir);
+                    if(!Directory.Exists(dir))break;
+                }catch{}
+                System.Threading.Thread.Sleep(120);
+            }
+            try{if(Directory.Exists(dir)&&!Directory.EnumerateFileSystemEntries(dir).Any())Directory.Delete(dir);}catch{}
+        }
+    }
     static void VerifyLinks(string dir){
         var target=Path.Combine(dir,Exe);
+        VerifyLoginPayload();
+        new LoginTask().Verify();
         if(!ShellLinks.LoginTest(dir,target))throw new InvalidDataException("启动项自检失败");
         var path=Path.Combine(dir,"屏间.lnk");
         if(!SendTo(path,target,true)||!File.Exists(path)||!SendTo(path,target,true)
@@ -85,7 +183,7 @@ class Setup {
             bool own=ShellLinks.LoginOwned(start,exe);
             bool allow=!String.IsNullOrEmpty(start)&&(!File.Exists(start)||own);
             var option=new CheckBox{Left=20,Top=104,Width=424,Height=28,
-                Text=allow?"开机自启，登录后在托盘运行":"已有其他同名启动项，将保留原样",
+                Text=allow?"登录后立即在托盘运行（当前用户的登录任务）":"已有其他同名启动项，将保留原样",
                 Checked=allow&&(own||!File.Exists(exe)),Enabled=allow};
             var install=new Button{Left=242,Top=154,Width=94,Height=32,Text="安装",DialogResult=DialogResult.OK};
             var cancel=new Button{Left=346,Top=154,Width=94,Height=32,Text="取消",DialogResult=DialogResult.Cancel};
@@ -129,13 +227,27 @@ class Setup {
         if(backed)try{Directory.Delete(backup,true);}catch{}
         var startup=ShellLinks.LoginPath();
         bool loginOk=(!login&&!ShellLinks.LoginOwned(startup,exe))||ShellLinks.Login(startup,exe,login,"");
+        // The user's existing Startup choice is authoritative. Machines
+        // without Task Scheduler still have exactly the original shortcut.
+        if(loginOk&&login&&ShellLinks.LoginAllowed()){
+            try{new LoginTask().Install();}
+            catch{MessageBox.Show("已保留普通登录启动项。Windows 可能会延迟启动屏间。",Name,MessageBoxButtons.OK,MessageBoxIcon.Information);}
+        }else if(loginOk&&!login&&!File.Exists(startup)){
+            try{new LoginTask().Remove();}catch{}
+        }
         bool integrated=SendTo(SendLink(),exe,true);
-        if(!loginOk)MessageBox.Show("安装已完成。未能更改开机自启，请在「键鼠共享」中检查。",Name,MessageBoxButtons.OK,MessageBoxIcon.Warning);
+        if(!loginOk)MessageBox.Show("安装已完成。未能更改登录自启，请在「键盘与鼠标」中检查。",Name,MessageBoxButtons.OK,MessageBoxIcon.Warning);
         if(MessageBox.Show(integrated?"安装完成。现在打开屏间？":"安装完成。右键「发送到」快捷方式未能添加，仍可在屏间中发送。现在打开屏间？",Name,MessageBoxButtons.YesNo,MessageBoxIcon.Information)==DialogResult.Yes)Process.Start(exe);
     }
     static void Remove(){
         if(Running())throw new InvalidOperationException("请先在托盘退出屏间。");
-        if(MessageBox.Show("卸载当前用户的屏间？已接收文件和配对设置会保留。",Name,MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
+        string sid;
+        using(var who=System.Security.Principal.WindowsIdentity.GetCurrent())sid=who.User.Value;
+        bool loginService=LoginServicePresent(sid,LoginServiceName(sid));
+        string question="卸载当前用户的屏间？已接收文件和配对设置会保留。";
+        if(loginService)question+="\r\n\r\n这台电脑已启用「锁屏和开机登录界面」键鼠支持，卸载会一并移除登录服务，并需要 Windows 管理员确认。";
+        if(MessageBox.Show(question,Name,MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
+        if(loginService)RemoveLoginService(sid);
         using(var who=System.Security.Principal.WindowsIdentity.GetCurrent()){
             var folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"ScreenWeave.Input."+who.User.Value);
             var approval=Path.Combine(folder,"desktop.v1");
@@ -149,7 +261,12 @@ class Setup {
             }
         }
         try{ShellLinks.Sync(ShellLinks.SendFolder(),Path.Combine(PayloadDir,Exe),new Dictionary<string,string>(),false);}catch{}
-        ShellLinks.Login(ShellLinks.LoginPath(),Path.Combine(PayloadDir,Exe),false,"");
+        var startup=ShellLinks.LoginPath();
+        if(!File.Exists(startup)||ShellLinks.LoginOwned(startup,Path.Combine(PayloadDir,Exe))){
+            try{new LoginTask().Remove();}
+            catch{MessageBox.Show("无法移除登录任务。原启动项关闭后，任务不会启动屏间。",Name,MessageBoxButtons.OK,MessageBoxIcon.Information);}
+        }
+        ShellLinks.Login(startup,Path.Combine(PayloadDir,Exe),false,"");
         // Delete only files that this installer shipped.
         foreach(var file in Files)File.Delete(Path.Combine(PayloadDir,file));
         if(Directory.Exists(PayloadDir)&&!Directory.EnumerateFileSystemEntries(PayloadDir).Any())Directory.Delete(PayloadDir);

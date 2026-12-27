@@ -134,6 +134,7 @@ impl State {
     }
 }
 fn strip(d: &mut Saved, id: &str) {
+    d.tablet_sleep.remove(id);
     let l = &mut d.layout;
     l.guests.retain(|g| g != id);
     l.screens.retain(|s| s.node != id);

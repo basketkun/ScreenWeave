@@ -41,7 +41,7 @@ sealed partial class DeskWindow : Window {
         bool live=host?.AdminActive==true,waiting=host?.AdminPending==true;
         string title=live||waiting||host?.AdminSaved==true?host!.AdminLabel:blockedHint?
             "管理员窗口挡住了鼠标":"控制管理员窗口";
-        string help=live?host!.AdminContinuous?"随屏间启动，退出即停。系统确认框仍需在本机操作。":
+        string help=live?host!.AdminContinuous?"随屏间启动，退出即停。锁屏和系统确认框需在本机操作。":
             "本次退出后结束。选择持续允许，下次打开屏间会自动恢复。":
             waiting?"普通窗口仍可使用。系统提示请在这台电脑上确认。":
             host?.AdminNeedsConfirm==true?"确认新版后自动恢复。普通窗口可直接使用。":
@@ -79,7 +79,7 @@ sealed partial class DeskWindow : Window {
         SourceInitialized+=(_,_)=>UI.ApplyFrame(this);
         timer.Tick+=(_,_)=>{timer.Stop();notice.Text="";};Closed+=(_,_)=>{timer.Stop();StopMousePanel();};
         Deactivated+=(_,_)=>{if(app.Input?.Profiles is {} p)p.Probe=false;};
-        Activated+=(_,_)=>{if(page==4)RefreshState();};
+        Activated+=(_,_)=>{if(page==4||page==1)RefreshState();};
         RefreshState();
         Loaded+=(_,_)=>StartUpdates();
         Closed+=(_,_)=>updateLife.Cancel();
@@ -294,8 +294,29 @@ sealed partial class DeskWindow : Window {
         input.Children.Add(Row("适配编辑快捷键","左 Command 搭配常用编辑键时用 Ctrl。单按打开开始菜单，右 Command 始终是 Win。",Pref("adapt_keys","快捷键"),"\uE765","#625CD9",true));
         stack.Children.Add(Card(input));
         bool login=Program.LoginEnabled;
-        stack.Children.Add(Card(Row("开机自启",login&&Program.StartupDisabled?"Windows 已禁用，请在系统的「启动应用」中允许屏间":"登录 Windows 后在托盘运行，不弹出窗口",
-            Toggle("开机自启",login,app.SetLogin),"\uE7E8","#138F81")));
+        stack.Children.Add(Card(Row("登录后自动启动",login&&Program.StartupDisabled?"Windows 已禁用，请在系统的「启动应用」中允许屏间":"进入 Windows 桌面后在托盘运行。这个开关不控制登录界面。",
+            Toggle("登录后自动启动",login,app.SetLogin),"\uE7E8","#138F81")));
+        // Lock screen / sign-in screen keyboard and mouse from the paired Mac.
+        bool loginInstalled=LoginPackage.Installed;
+        bool loginBusy=app.LoginBusy||LoginPackage.Busy;
+        bool loginPaused=LoginPackage.Disabled;
+        string loginState=loginBusy?"正在等待 Windows 确认…":!loginInstalled?"使用已配对 Mac 的键鼠手动输入；首次启用一次性确认":
+            loginPaused?"已暂停。服务仍已安装，重新启用无需再次确认。":"已启用，锁屏和开机后可碰边";
+        var loginActions=Stack(true);
+        void AddLoginAction(string caption,Action run,bool primary=false){
+            var button=UI.Button(caption,run,primary,true);
+            button.IsEnabled=!loginBusy;
+            if(loginActions.Children.Count>0)button.Margin=new(8,0,0,0);
+            loginActions.Children.Add(button);
+        }
+        if(!loginInstalled)AddLoginAction("启用",app.EnableLoginInput,true);
+        else{
+            if(loginPaused)AddLoginAction("重新启用",app.ResumeLoginInput,true);
+            else AddLoginAction("停用",app.DisableLoginInput,false);
+            AddLoginAction("更新",app.EnableLoginInput,!loginPaused);
+            AddLoginAction("移除",app.RemoveLoginInput,false);
+        }
+        stack.Children.Add(Card(Row("锁屏和开机登录界面",loginState,loginActions,"\uE7E8","#7A4BD6")));
         var admin=Stack();
         var inputHost=app.Input;
         bool available=inputHost?.AdminEnabled??true;
@@ -303,7 +324,7 @@ sealed partial class DeskWindow : Window {
         admin.Children.Add(Row("控制管理员窗口",inputHost?.AdminLabel??"首次在本机确认，以后随屏间自动恢复",
             Toggle("控制管理员窗口",available,v=>inputHost?.SetAdminEnabled(v),inputHost!=null),"\uE72E","#2465CF"));
         if(available&&!pending&&inputHost?.AdminContinuous!=true)
-            admin.Children.Add(Row("允许已配对电脑的键鼠","持续允许后自动恢复。系统确认框仍需在本机操作。",AdminButtons(inputHost),border:true));
+            admin.Children.Add(Row("允许已配对电脑的键鼠","只控制已登录桌面的应用。解锁和系统确认请在本机完成。",AdminButtons(inputHost),border:true));
         if(inputHost?.AdminSaved==true&&!pending)
             admin.Children.Add(Row("键鼠组件","关闭可随时恢复。移除后再次启用需重新确认。文件和 Agent 权限不变。",
                 UI.Button("移除组件",inputHost.RemoveAdmin,false,true),border:true));

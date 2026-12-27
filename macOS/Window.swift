@@ -184,7 +184,8 @@ struct Sidebar: View {
     if d.s("id") == store.me { parts.append("本机") }
     if d.s("id") == store.map.s("lead") { parts.append("主设备") }
     if d.s("id") == store.map.s("source") && !store.map.s("source").isEmpty { parts.append("键鼠来源") }
-    if !d.b("online") { parts.append("离线") }
+    if let hint = store.windowsHint(d) { parts.append(hint) }
+    else if !d.b("online") { parts.append("离线") }
     if parts.isEmpty { parts.append("\(d.o("info").a("displays").count) 块屏幕") }
     return parts.joined(separator: " · ")
   }
@@ -339,6 +340,39 @@ private struct EdgeSettings: View {
     }.toggleStyle(.switch)
   }
 }
+struct WindowsLoginSetting: View {
+  @ObservedObject var login: WindowsLogin
+  @ObservedObject var store: Store
+  var body: some View {
+    let peers = store.peers.filter { $0.s("os") == "Windows" && !$0.b("temporary") }
+    if !peers.isEmpty || !login.peer.isEmpty {
+      let pick = peers.filter { $0.b("online") }
+      Surface {
+        Setting("蓝牙登录键鼠（试验）","keyboard",.secondary,
+          login.peer.isEmpty && !login.timedOut ? "普通穿屏无需开启。仅用于在 Windows 登录前尝试蓝牙控制，需另行系统配对。" : login.status) {
+          if login.pairing {
+            HStack {
+              Button("取消") { login.disable() }
+              if login.candidate != nil {
+                Button("确认绑定") { login.confirm() }.buttonStyle(.borderedProminent)
+              }
+            }
+          } else if login.configured {
+            Toggle("蓝牙登录键鼠",isOn:Binding(get:{login.configured},set:{ if !$0 { login.disable() } }))
+              .toggleStyle(.switch).labelsHidden()
+          } else if pick.count == 1 {
+            Button("设置蓝牙…") { login.begin(pick[0],local:store.me) }
+          } else {
+            Menu(pick.isEmpty ? "等待 Windows 上线" : "选择电脑") {
+              ForEach(pick,id:\.selfID) { d in Button(d.s("name")) { login.begin(d,local:store.me) } }
+            }.disabled(pick.isEmpty).fixedSize()
+          }
+        }
+      }
+    }
+  }
+}
+
 struct Sharing: View {
   @AppStorage("mxThumbGestures") private var mxThumbGestures = true
   @ObservedObject var store: Store
@@ -386,6 +420,7 @@ struct Sharing: View {
           }
         }
         EdgeSettings(store:store)
+        WindowsLoginSetting(login:store.windowsLogin,store:store)
       }.padding(.top,8)
     }.padding(.vertical,6)
     HStack {

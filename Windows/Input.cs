@@ -51,10 +51,9 @@ sealed partial class Input : IDisposable {
     internal Action<string>? Notify;
     internal Action<bool>? CaptureChanged;
     public Input(Engine e,ClipboardBridge clip,Dispatcher d){engine=e;board=clip;ui=d;mouseFn=Mouse;keyboardFn=Keyboard;InitMouse();monitor.Tick+=(_,_)=>CheckActivity();}
-    public void Update(JsonObject v) {
+    public void Update(JsonObject v,int revision) {
         var l=v.O("layout");
-        bool send=v.B("can_capture")&&(l.B("mouse")||l.B("keys"));
-        bool mouse=send&&l.B("mouse"),receive=v.B("can_receive"),paste=board.HasPending;
+        bool mouse=!session.Blocked&&v.B("can_capture")&&l.B("mouse"),paste=board.HasPending;
         panels=v.A("displays").Select(d=>new Rect(d.I("x"),d.I("y"),d.I("w"),d.I("h"))).ToArray();
         if(mouse&&!Profiles.Watching){
             health.Reset(Environment.TickCount64);
@@ -63,20 +62,47 @@ sealed partial class Input : IDisposable {
         }
         if(!mouse){monitor.Stop();previousSample=null;lastForeground=IntPtr.Zero;}
         Profiles.Watch(mouse);
-        string epoch=l.S("epoch");
         loop.Run(()=>{
-            if(accepted&&(!receive||receiveEpoch!=epoch)){accepted=false;ReleaseAll();}
-            receiveEpoch=epoch;
-            enabled=send;mouseSharing=mouse;receiving=receive;
-            if(!enabled&&!receiving&&!paste){StopHooks();return;}
-            InstallHooks();
+            if(session.Current(revision))ApplyRoutes(v,paste);
         });
+    }
+    // Called only on the input dispatcher. A locked snapshot cannot put
+    // hooks back, even if an unrelated WPF callback was delayed.
+    void ApplyRoutes(JsonObject v,bool paste){
+        if(closing||session.Blocked||v.B("session_locked"))return;
+        var layout=v.O("layout");
+        bool receive=v.B("can_receive");
+        string epoch=layout.S("epoch");
+        if(accepted&&(!receive||receiveEpoch!=epoch)){accepted=false;ReleaseAll();}
+        receiveEpoch=epoch;
+        enabled=v.B("can_capture")&&(layout.B("mouse")||layout.B("keys"));
+        mouseSharing=enabled&&layout.B("mouse");receiving=receive;
+        if(!enabled&&!receiving&&!paste){StopHooks();return;}
+        InstallHooks();
     }
     internal void Native(JsonObject e,long queued){
         if(closing)return;
         loop.Run(()=>{
             if(closing)return;
             string kind=e.S("kind");
+            // A login-mode release can arrive without the flag (the core drops
+            // its login session before resetting input), so also release when a
+            // login route is accepted here or the helper is connected on a
+            // locked session. The proxy stays open; only held input is reset.
+            if(kind=="release"){
+                bool login=e.B("login");
+                if(login||loginAccepted||(loginProxy.Connected&&session.Locked)){
+                    loginAccepted=false;loginToken=0;
+                    loginProxy.Release();
+                    SyncLoginReady();
+                }
+                if(login)return;
+            }
+            if(kind is "native_enter" or "native_poll" or "motion" or "input"){
+                // native_poll has no login flag in the core's liveness probe;
+                // an accepted login route recognizes it by its token.
+                if(e.B("login")||kind=="native_poll"&&loginAccepted&&PollToken(e)==loginToken){LoginNative(e);return;}
+            }
             if(!desktopReady)return;
             if((kind=="native_enter"||kind=="native_poll")&&!CheckDesktop())return;
             if(Environment.TickCount64-queued>450 && (kind=="input"||kind=="motion"&&!e.B("warp"))){
@@ -102,6 +128,79 @@ sealed partial class Input : IDisposable {
                 case "release":accepted=false;ReleaseAll();break;
             }
         });
+    }
+    // Login-mode native events come from the core only while the session is
+    // locked and windows_login_ready was accepted. They never touch the local
+    // injection state (accepted/keyboard/buttons/captured): every action is
+    // forwarded synchronously to the elevated helper over the named pipe on
+    // this same serial loop, so ordering matches the ordinary route.
+    static ulong PollToken(JsonObject e)=>e["token"] is JsonValue raw&&raw.TryGetValue<ulong>(out ulong token)?token:0;
+    void LoginNative(JsonObject e){
+        string kind=e.S("kind");
+        if(kind=="release"){
+            loginAccepted=false;loginToken=0;
+            loginProxy.Release();
+            SyncLoginReady();
+            return;
+        }
+        switch(kind){
+            case "native_enter":{
+                loginAccepted=false;loginToken=0;
+                if(e["token"] is not JsonValue raw||!raw.TryGetValue<ulong>(out ulong token))return;
+                // Absolute input needs a landing point from the core.
+                if(e["x"] is null||e["y"] is null){LoginReject(token);return;}
+                double x=e.D("x"),y=e.D("y");
+                if(!double.IsFinite(x)||!double.IsFinite(y)){LoginReject(token);return;}
+                if(!loginProxy.EnsureConnected()||!loginProxy.Enter(token,x,y)){LoginReject(token);return;}
+                // Confirm only a route the core still accepts; a late confirm
+                // must not leave this side holding an accepted login token.
+                var confirmed=engine.Send(new{op="native_confirm",token});
+                loginAccepted=confirmed.B("ok");loginToken=loginAccepted?token:0;
+                SyncLoginReady();
+                break;
+            }
+            case "native_poll":{
+                if(!loginAccepted)return;
+                if(PollToken(e)!=loginToken)return;
+                ulong token=loginToken;
+                if(!loginProxy.Alive()){LoginReject(token);return;}
+                engine.Send(new{op="native_alive",token});
+                break;
+            }
+            case "motion":
+                if(!loginAccepted)return;
+                if(!loginProxy.Move(e.D("x"),e.D("y")))LoginReject(loginToken);
+                break;
+            case "input":
+                if(!loginAccepted)return;
+                LoginInput(e);
+                break;
+        }
+    }
+    void LoginInput(JsonObject e){
+        string action=e.S("action");
+        ulong token=loginToken;
+        if(action=="scroll"||(action=="button"&&e.B("down"))){
+            // Same chord rule as ApplyInput: a pending left Command resolves
+            // against the helper's own held-key view before a click or wheel.
+            if(!loginProxy.PointerChord()){LoginReject(token);return;}
+            if(!loginAccepted||loginToken!=token)return;
+        }
+        bool ok=true;
+        switch(action){
+            case "key":ok=loginProxy.Key(e.I("code"),e.B("down"),e.B("adapt"),e.S("os"));break;
+            case "button":ok=loginProxy.Button(e.I("code"),e.B("down"));break;
+            case "scroll":ok=loginProxy.Scroll(e.D("dx"),e.D("dy"));break;
+        }
+        if(!ok)LoginReject(token);
+    }
+    // One failed login action withdraws the route with the token the core
+    // issued. The reject is sent before any readiness change so the core can
+    // still match it to the pending native entry.
+    void LoginReject(ulong token){
+        loginAccepted=false;loginToken=0;
+        if(token!=0)engine.Send(new{op="native_reject",token});
+        SyncLoginReady();
     }
     void InstallHooks(){
         if(keyTap==IntPtr.Zero)keyTap=SetWindowsHookExW(13,keyboardFn,GetModuleHandle(null),0);
@@ -361,7 +460,7 @@ sealed partial class Input : IDisposable {
         if(closing)return;closing=true;
         monitor.Stop();
         Profiles.Dispose();
-        loop.Run(()=>{StopWatchingDesktop();StopHooks();});
+        loop.Run(()=>{StopWatchingDesktop();StopHooks();CloseLogin();});
         EndAdmin();
         loop.Dispose();
     }
