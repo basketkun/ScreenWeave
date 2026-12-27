@@ -138,6 +138,9 @@ for path in paths:
         raise ValueError('Compiled file in source tree')
 for path in (manifest,Path('Android/gradle/wrapper/gradle-wrapper.jar'),Path('core/src/pairing.rs')):
     if path not in paths:raise ValueError('Incomplete manifest')
+# Catch the same formatting failures as Core checks before creating a source archive.
+if subprocess.run(["cargo", "fmt", "--all", "--", "--check"], cwd=root).returncode:
+    sys.exit("Rust formatting check failed. Run cargo fmt --all before packaging.")
 make_zip(source,[(p,'ScreenWeave/'+str(p)) for p in paths])
 mac_step = ('本次预览提供 macOS 源码。解压 ScreenWeave-Source.zip 后查看 docs/BUILD.md。'
             if args.mac_source_only else '解压 ScreenWeave-macOS-arm64.zip，使用同一签名来源的应用更新。')

@@ -4810,11 +4810,17 @@ fn windows_login_receiver_routes_only_the_layout_origin_and_revokes_on_unlock() 
     w.cmd(json!({"op":"receiver_ready","enabled":false}));
     assert_eq!(w.view()["login_input"], true);
     assert_eq!(w.view()["session_locked"], true);
-    assert_eq!(login_peer(&m.view(), &w.id)["info"]["login_session"], json!(session));
+    assert_eq!(
+        login_peer(&m.view(), &w.id)["info"]["login_session"],
+        json!(session)
+    );
     assert_eq!(m.view()["remote"], true);
     w.cmd(json!({"op":"receiver_ready","enabled":true}));
     assert_eq!(w.view()["login_input"], true);
-    assert_eq!(login_peer(&m.view(), &w.id)["info"]["login_session"], json!(session));
+    assert_eq!(
+        login_peer(&m.view(), &w.id)["info"]["login_session"],
+        json!(session)
+    );
     assert_eq!(m.view()["remote"], true);
     assert!(m.input(3, 0., 0., 0., 0., 4, true));
     assert_eq!(w.event("input")["login"], true);
@@ -4858,11 +4864,7 @@ fn windows_login_receiver_routes_only_the_layout_origin_and_revokes_on_unlock() 
     w.engine
         .state
         .lock()
-        .receive_input(
-            &m.id,
-            &epoch,
-            forged(&"0".repeat(32), 9_000_001, 9_000_001),
-        )
+        .receive_input(&m.id, &epoch, forged(&"0".repeat(32), 9_000_001, 9_000_001))
         .unwrap();
     w.engine
         .state
@@ -4881,10 +4883,7 @@ fn windows_login_receiver_routes_only_the_layout_origin_and_revokes_on_unlock() 
     }
 
     // Clipboard, files, Agent and pairing stay unavailable during login.
-    assert!(m
-        .engine
-        .command(json!({"op":"read","to":w.id}))
-        .is_err());
+    assert!(m.engine.command(json!({"op":"read","to":w.id})).is_err());
     assert!(m
         .engine
         .command(json!({"op":"share","to":w.id,"type":"files","paths":[]}))
@@ -4893,10 +4892,7 @@ fn windows_login_receiver_routes_only_the_layout_origin_and_revokes_on_unlock() 
         .engine
         .command(json!({"op":"share","to":w.id,"type":"text","text":"pin","manual":true}))
         .is_err());
-    assert!(w
-        .engine
-        .command(json!({"op":"read","to":m.id}))
-        .is_err());
+    assert!(w.engine.command(json!({"op":"read","to":m.id})).is_err());
     assert!(w
         .engine
         .command(json!({"op":"share","to":m.id,"type":"files","paths":[]}))

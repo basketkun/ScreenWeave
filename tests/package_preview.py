@@ -159,6 +159,12 @@ with TemporaryDirectory() as folder:
     (work/MANIFEST).write_text('\n'.join(files + [exported]) + '\n')
     package(PREVIEW, error='Unexpected file: ' + exported)
     copyfile(ROOT/MANIFEST, work/MANIFEST)
+    source_file = work/'core/tests/mesh.rs'
+    clean = source_file.read_bytes()
+    source_file.write_bytes(clean + b'\nfn  unformatted_release_fixture( ){ }\n')
+    package(PREVIEW, error='Rust formatting check failed')
+    assert not (out/'ScreenWeave-Source.zip').exists()
+    source_file.write_bytes(clean)
     package(PREVIEW)
     assert '无需单独下载安装' in (out/'快速开始.md').read_text()
     assert TV in (out/'快速开始.md').read_text()

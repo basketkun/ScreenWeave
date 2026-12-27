@@ -140,7 +140,7 @@ python3 scripts/package.py --mac-source-only
 (cd dist && shasum -a 256 -c SHA256SUMS.txt)
 ```
 
-完整的三端发行包使用 `python3 scripts/package.py`，还需要已签名的 `ScreenWeave-macOS-arm64.zip` 并通过更新身份检查。预览模式拒绝混入 Mac 应用。打包脚本只接收已审查的源码文件，核验预览图、平台包结构、编译路径和安装器内含的便携包。外层校验表用于单独下载的附件，解压完整包后用其中的同名校验表核对包内文件。
+完整的三端发行包使用 `python3 scripts/package.py`，还需要已签名的 `ScreenWeave-macOS-arm64.zip` 并通过更新身份检查。预览模式拒绝混入 Mac 应用。打包机需要安装 rustfmt，生成源码包前会运行与 CI 相同的 `cargo fmt --all -- --check`。打包脚本只接收已审查的源码文件，核验预览图、平台包结构、编译路径和安装器内含的便携包。外层校验表用于单独下载的附件，解压完整包后用其中的同名校验表核对包内文件。
 
 ## 发布预览更新
 

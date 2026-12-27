@@ -925,8 +925,10 @@ impl State {
         }
         view["auto_login_mouse"] = json!(self.auto_login_mouse());
         view["login_device"] = json!(self.saved.login_device);
-        view["login_input"] = json!((self.login_receiver() || self.windows_login_receiver())
-            && self.authorized(l.origin(), &l.epoch));
+        view["login_input"] = json!(
+            (self.login_receiver() || self.windows_login_receiver())
+                && self.authorized(l.origin(), &l.epoch)
+        );
         view["connection_stats"] = json!({"timeouts":self.lost_heartbeats,"closed":self.dropped_links,"resumes":self.resumes,"last":self.last_disconnect,"last_link":self.last_link_status()});
         view["connection_stats"]["wake_signals"] = json!(self.input_health.wake_signals);
         view["connection_stats"]["rejoined_wakes"] = json!(self.input_health.rejoined_wakes);
