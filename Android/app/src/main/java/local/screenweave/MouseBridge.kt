@@ -99,6 +99,9 @@ internal class MouseBridge(private val app:InputService) {
         Hub.main.removeCallbacks(stable)
         Hub.main.postDelayed(stable,30_000)
         status="原生鼠标已就绪 · 支持悬停、拖动与水平滚轮"
+        // Let a stationary remote cursor appear as hover in the app under it
+        // without waiting for the next physical mouse movement.
+        app.nativeReady()
     }
     private fun granted()=runCatching{
         Shizuku.pingBinder()&&Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED

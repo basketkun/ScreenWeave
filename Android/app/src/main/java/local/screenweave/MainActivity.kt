@@ -215,9 +215,12 @@ class MainActivity:ComponentActivity(){
             val d=Hub.state.rows("displays").firstOrNull{it.str("id")=="builtin"}
             if(d!=null){
                 val w=d.num("w");val h=d.num("h")
+                // Edge targets scale with density; 8 raw pixels are too thin
+                // to hit on high-density tablets.
+                val edge=(8*resources.displayMetrics.density).toInt().coerceAtLeast(8)
                 val x=event.rawX.toDouble().coerceIn(0.0,w-1.0);val y=event.rawY.toDouble().coerceIn(0.0,h-1.0)
-                val dx=if(x>=w-8)12.0 else if(x<8)-12.0 else 0.0
-                val dy=if(y>=h-8)12.0 else if(y<8)-12.0 else 0.0
+                val dx=if(x>=w-edge)12.0 else if(x<edge)-12.0 else 0.0
+                val dy=if(y>=h-edge)12.0 else if(y<edge)-12.0 else 0.0
                 if((dx!=0.0||dy!=0.0)&&Hub.mouse(0,x,y,dx,dy)){Hub.trackedMouse=event.deviceId;requestPointer();return true}
             }
         }
