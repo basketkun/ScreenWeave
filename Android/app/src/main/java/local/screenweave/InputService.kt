@@ -376,7 +376,16 @@ class InputService:AccessibilityService(){
                 val dx=wheelDelta(e,"dx");val dy=wheelDelta(e,"dy")
                 if(dx==0f&&dy==0f)return
                 WheelProbe.record(dx,dy)
-                val mode=if(dx==0f)"native" else mousePrefs.getString("horizontalMode","swipe")
+                // When a native mouse is connected, an unset default follows it:
+                // a thumb wheel or tilt wheel then scrolls instead of being turned
+                // into a simulated drag. An explicit user choice is kept as-is.
+                val savedMode=mousePrefs.getString("horizontalMode",null)
+                val mode=when{
+                    dx==0f->"native"
+                    savedMode!=null->savedMode
+                    MouseBridge.connected->"native"
+                    else->"swipe"
+                }
                 if(mode=="swipe"&&pointerRoute.buttons==0){
                     touch.scroll(display,rx,ry,s.num("w"),s.num("h"),dx,dy)
                     return
