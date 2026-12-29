@@ -15,7 +15,7 @@ class WheelGeometryTest {
                     val second = first + gap
                     assertTrue(first >= 1f && first <= height - gap + 0.001f)
                     assertTrue(second >= 1f + gap - 0.001f && second <= height + 0.001f)
-                    // Values outside the anchor range clamp back to its ends.
+                    // A value below the anchor floor clamps back to the floor.
                     assertEquals(1f, WheelGeometry.anchor(-100f, height, gap), 0.001f)
                     assertEquals(height - gap, WheelGeometry.anchor(height + 100f, height, gap), 0.001f)
                 }
