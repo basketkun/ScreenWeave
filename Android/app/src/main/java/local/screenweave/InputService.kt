@@ -56,6 +56,12 @@ class InputService:AccessibilityService(){
     internal fun reconnectNative(){native?.reconnect()}
     internal fun resumeNative(foreground:Boolean){native?.resume(foreground)}
     internal fun nativeDisconnected(){pointerRoute.lostNative()}
+    internal fun nativeReady(){
+        if(!canReceive||lockGeneration!=null||!power.isInteractive||lockedNow()||!Hub.state.bool("active"))return
+        if(panel==null||(layer==null&&cursor==null)||pointerRoute.buttons!=0||touch.inProgress)return
+        val display=Displays.idOf(screen)?:return
+        native?.submit(0,display,rx,ry)
+    }
     private val pressed=mutableMapOf<Int,Long>()
     private var meta=0
     private var lastWarning=0L
