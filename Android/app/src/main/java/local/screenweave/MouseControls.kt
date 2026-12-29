@@ -45,7 +45,7 @@ import androidx.compose.ui.unit.dp
                     Text("反向");Switch(reverse,{reverse=it;prefs.edit().putBoolean(axis+"_reverse",it).apply()})
                 }
             }
-            var mode by remember{mutableStateOf(prefs.getString("horizontalMode",null)?:if(MouseBridge.connected)"native" else "swipe")}
+            var mode by remember(MouseBridge.connected){mutableStateOf(prefs.getString("horizontalMode",null)?:if(MouseBridge.connected)"native" else "swipe")}
             val modes=listOf("横向滑动" to "swipe","原生横轴" to "native","改为上下滚动" to "vertical")
             Rule()
             Line("拇指轮动作","横向滑动适用于相册、表格等支持左右滑动的页面。"){
@@ -53,7 +53,7 @@ import androidx.compose.ui.unit.dp
                     mode=it;prefs.edit().putString("horizontalMode",mode).apply()
                 }
             }
-            Hint("原生横轴需要开启原生鼠标，部分应用会忽略它。触控模式会将滚动转换为连续滑动。")
+            Hint("原生横轴需要开启原生鼠标，部分应用会忽略它。触控模式下，滚轮会用双指滑动模拟，不会拖选文字。")
             val actions=listOf("原始侧键","复制","粘贴","撤销","重做","剪切","全选","禁用").mapIndexed{i,t->t to i.toString()}
             for((id,name) in listOf(5 to "前侧键",4 to "后侧键")){
                 val key="outSide$id"
