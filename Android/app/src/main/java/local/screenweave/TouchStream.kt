@@ -11,6 +11,14 @@ import android.view.ViewConfiguration
 import java.util.ArrayDeque
 import kotlin.math.*
 
+internal object WheelGeometry {
+    /** Two parallel fingers keep this spacing for the whole scroll burst. */
+    fun gap(density:Float,height:Float)=min(96f*density,height*.15f).coerceAtLeast(1f)
+    /** The first finger travels inside a reduced height so the second finger
+     * never gets clamped against the bottom edge and changes the spacing. */
+    fun anchor(y:Float,height:Float,gap:Float)=y.coerceIn(1f,max(1f,height-gap))
+}
+
 /**
  * One real, continuing contact per button press. The first stroke goes out on
  * DOWN. A stationary finger needs no timer, MOVE only updates the next endpoint.
@@ -20,7 +28,7 @@ internal class TouchStream(
     private val service:AccessibilityService, private val handler:Handler,
     private val warning:(String)->Unit, private val allowed:()->Boolean = {true}
 ){
-    private class Contact(val display:Int, val x:Float, val y:Float, val wheel:Boolean=false, val x2:Float=x, val y2:Float=y){
+    private class Contact(val display:Int, val x:Float, val y:Float, val wheel:Boolean=false, val x2:Float=x, val y2:Float=y, val gap:Float=0f){
         var targetX=x; var targetY=y
         var endX=x; var endY=y
         var end2X=x2; var end2Y=y2
@@ -96,9 +104,9 @@ internal class TouchStream(
             val cx=x.coerceIn(1f,width);val cy=y.coerceIn(1f,height)
             // Two parallel fingers scroll like a trackpad. A single dragged
             // finger is treated as text selection over selectable content.
-            val gap=min(96f*density,height*.15f)
-            val cy2=if(cy+gap<=height)cy+gap else (cy-gap).coerceAtLeast(1f)
-            val c=Contact(display,cx,cy,true,cx,cy2)
+            val gap=WheelGeometry.gap(density,height)
+            val anchorY=WheelGeometry.anchor(y,height,gap)
+            val c=Contact(display,cx,anchorY,true,cx,anchorY+gap,gap)
             wheel=c;queued.addLast(c)
         }
         handler.removeCallbacks(closeWheel)
@@ -130,6 +138,7 @@ internal class TouchStream(
         var x=c.targetX;var y=c.targetY
         var end=c.up
         if(c.wheel){
+            val limit=height-c.gap
             x=c.endX;y=c.endY
             if(c===wheel){
                 val dist=max(abs(scrollX),abs(scrollY))
@@ -137,10 +146,10 @@ internal class TouchStream(
                     val length=if(Build.VERSION.SDK_INT<26)dist else min(dist,max(30f*density,min(110f*density,dist*.62f)))
                     val scale=length/dist
                     x=(x+scrollX*scale).coerceIn(1f,width)
-                    y=(y+scrollY*scale).coerceIn(1f,height)
+                    y=WheelGeometry.anchor(y+scrollY*scale,height,c.gap)
                     scrollX*=1f-scale;scrollY*=1f-scale
                     if(x==1f || x==width)scrollX=0f
-                    if(y==1f || y==height)scrollY=0f
+                    if(y==1f || y==limit)scrollY=0f
                     end=false
                 }
             }
@@ -164,8 +173,10 @@ internal class TouchStream(
         }
         val path=Path().apply{moveTo(c.endX,c.endY);if(moving)lineTo(x,y)}
         val two=c.wheel&&Build.VERSION.SDK_INT>=26
-        val x2=(c.end2X+(x-c.endX)).coerceIn(1f,width)
-        val y2=(c.end2Y+(y-c.endY)).coerceIn(1f,height)
+        // Both fingers share the same X and stay a fixed vertical distance
+        // apart so apps never extrapolate a pinch from the scroll gesture.
+        val x2=x
+        val y2=if(two)WheelGeometry.anchor(y,height,c.gap)+c.gap else c.end2Y
         val path2=if(two)Path().apply{moveTo(c.end2X,c.end2Y);if(moving)lineTo(x2,y2)}else null
         val ms=when{c.wheel&&moving->23L;c.wheel->12L;moving->8L;else->1L}
         val ok=runCatching{
