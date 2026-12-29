@@ -45,7 +45,7 @@ import androidx.compose.ui.unit.dp
                     Text("反向");Switch(reverse,{reverse=it;prefs.edit().putBoolean(axis+"_reverse",it).apply()})
                 }
             }
-            var mode by remember{mutableStateOf(prefs.getString("horizontalMode","swipe")?:"swipe")}
+            var mode by remember{mutableStateOf(prefs.getString("horizontalMode",null)?:if(MouseBridge.connected)"native" else "swipe")}
             val modes=listOf("横向滑动" to "swipe","原生横轴" to "native","改为上下滚动" to "vertical")
             Rule()
             Line("拇指轮动作","横向滑动适用于相册、表格等支持左右滑动的页面。"){
