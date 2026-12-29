@@ -20,10 +20,12 @@ internal class TouchStream(
     private val service:AccessibilityService, private val handler:Handler,
     private val warning:(String)->Unit, private val allowed:()->Boolean = {true}
 ){
-    private class Contact(val display:Int, val x:Float, val y:Float, val wheel:Boolean=false){
+    private class Contact(val display:Int, val x:Float, val y:Float, val wheel:Boolean=false, val x2:Float=x, val y2:Float=y){
         var targetX=x; var targetY=y
         var endX=x; var endY=y
+        var end2X=x2; var end2Y=y2
         var stroke:GestureDescription.StrokeDescription?=null
+        var stroke2:GestureDescription.StrokeDescription?=null
         val started=SystemClock.uptimeMillis()
         var up=false
         var finish=false
@@ -91,7 +93,12 @@ internal class TouchStream(
             // Tiny fractions from a free-spinning wheel must never turn into taps.
             if(max(abs(scrollX),abs(scrollY))<slop+2f)return
             if(queued.size>=8)return
-            val c=Contact(display,x.coerceIn(1f,width),y.coerceIn(1f,height),true)
+            val cx=x.coerceIn(1f,width);val cy=y.coerceIn(1f,height)
+            // Two parallel fingers scroll like a trackpad. A single dragged
+            // finger is treated as text selection over selectable content.
+            val gap=min(96f*density,height*.15f)
+            val cy2=if(cy+gap<=height)cy+gap else (cy-gap).coerceAtLeast(1f)
+            val c=Contact(display,cx,cy,true,cx,cy2)
             wheel=c;queued.addLast(c)
         }
         handler.removeCallbacks(closeWheel)
@@ -156,6 +163,10 @@ internal class TouchStream(
             warning("当前系统无法在外接屏上操作");finish(c);pump();return
         }
         val path=Path().apply{moveTo(c.endX,c.endY);if(moving)lineTo(x,y)}
+        val two=c.wheel&&Build.VERSION.SDK_INT>=26
+        val x2=(c.end2X+(x-c.endX)).coerceIn(1f,width)
+        val y2=(c.end2Y+(y-c.endY)).coerceIn(1f,height)
+        val path2=if(two)Path().apply{moveTo(c.end2X,c.end2Y);if(moving)lineTo(x2,y2)}else null
         val ms=when{c.wheel&&moving->23L;c.wheel->12L;moving->8L;else->1L}
         val ok=runCatching{
             val stroke=if(Build.VERSION.SDK_INT>=26){
@@ -170,9 +181,14 @@ internal class TouchStream(
                 }
                 GestureDescription.StrokeDescription(path,0,duration)
             }
+            val stroke2=if(two&&path2!=null){
+                c.stroke2?.continueStroke(path2,0,ms,!end)
+                    ?:GestureDescription.StrokeDescription(path2,0,ms,!end)
+            }else null
             val builder=GestureDescription.Builder().addStroke(stroke)
+            if(stroke2!=null)builder.addStroke(stroke2)
             if(Build.VERSION.SDK_INT>=30)builder.setDisplayId(c.display)
-            c.stroke=stroke;c.endX=x;c.endY=y;c.finish=end
+            c.stroke=stroke;c.stroke2=stroke2;c.endX=x;c.endY=y;c.end2X=x2;c.end2Y=y2;c.finish=end
             busy=true
             service.dispatchGesture(builder.build(),object:AccessibilityService.GestureResultCallback(){
                 override fun onCompleted(g:GestureDescription){
